@@ -1,0 +1,39 @@
+TYsearch third-party notices
+
+Offline translation models
+  OPUS-MT / Tatoeba MT, Helsinki-NLP and OPUS-MT contributors.
+  English to Chinese and Chinese to English, opus-2020-07-17.
+  License: Creative Commons Attribution 4.0 International (CC BY 4.0).
+  Project: https://github.com/Helsinki-NLP/Tatoeba-Challenge
+  Sources:
+    https://object.pouta.csc.fi/Tatoeba-MT-models/eng-zho/opus-2020-07-17.zip
+    https://object.pouta.csc.fi/Tatoeba-MT-models/zho-eng/opus-2020-07-17.zip
+  Changes: original Marian weights converted locally to CTranslate2 int8;
+  tokenizers retained. Each model pack includes its upstream LICENSE,
+  README.md, source-verification.json and model.json with file hashes.
+  No endorsement by the original authors is implied.
+
+Local translation runtime (included in the complete offline distribution)
+  CPython 3.12.10: Python Software Foundation License.
+  CTranslate2 4.6.0: MIT License, OpenNMT contributors.
+  NumPy 2.2.6: BSD license and bundled third-party notices.
+  SentencePiece 0.2.1: Apache License 2.0, Google contributors.
+  PyYAML 6.0.2: MIT License.
+  setuptools 80.9.0: MIT License.
+  Upstream license and distribution metadata are retained in data/models/runtime.
+
+Application runtime
+  Microsoft .NET 8 / Windows Desktop Runtime and System.Drawing.Common.
+  Applicable upstream license and third-party notices accompany the runtime.
+
+Bundled file index
+  Everything 1.4.1.1032 x64, David Carpenter / voidtools: https://www.voidtools.com/
+  Official portable engine, language pack and signed initialization installer
+  are redistributed unmodified. Full upstream license is in engine/License.txt.
+  No Everything SDK DLL is used. Existing compatible services are left intact.
+
+Search-engine identifiers
+  Bing and Baidu favicon assets originate from their official websites.
+  Google G is rendered locally as a vector identifier. Names and brand marks
+  belong to their respective owners and identify the configured search engines.
+  No endorsement is implied; displaying these identifiers performs no network request.

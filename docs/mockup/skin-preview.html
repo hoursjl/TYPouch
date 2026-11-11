@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>TYsearch 皮肤渲染预览</title>
+<style>
+/* ===== Theme tokens (mirrors docs 5.6.3) ===== */
+:root, [data-theme="fresh"] {
+  --window-bg:#FFFFFF; --window-border:#E5E9F0; --window-opacity:0.98;
+  --searchbox-bg:#F5F7FA; --searchbox-border:#DCE1EA; --searchbox-border-focus:#2F80ED;
+  --text:#1F2937; --placeholder:#9AA4B2; --accent:#2F80ED;
+  --tab-active:#2F80ED; --tab-inactive:#8A93A2;
+  --result-bg:#FFFFFF; --result-hover:#F2F6FC; --result-selected:#E8F1FF;
+  --result-title:#1F2937; --result-path:#6B7280; --result-meta:#9AA4B2;
+  --status-bg:#F8FAFC; --status-text:#8A93A2; --scrollbar:#C9D1DE;
+  --radius:10px; --search-radius:8px; --row-h:36px;
+}
+[data-theme="dark"] {
+  --window-bg:#1E1E1E; --window-border:#3A3A3D; --window-opacity:0.98;
+  --searchbox-bg:#2D2D30; --searchbox-border:#3F3F46; --searchbox-border-focus:#4C8DFF;
+  --text:#E6E6E6; --placeholder:#7A7A82; --accent:#4C8DFF;
+  --tab-active:#4C8DFF; --tab-inactive:#8A8A92;
+  --result-bg:#1E1E1E; --result-hover:#262629; --result-selected:#2D3A4F;
+  --result-title:#E6E6E6; --result-path:#9A9AA2; --result-meta:#7A7A82;
+  --status-bg:#252528; --status-text:#8A8A92; --scrollbar:#4A4A50;
+  --radius:10px; --search-radius:8px; --row-h:36px;
+}
+[data-theme="gray"] {
+  --window-bg:#F4F4F4; --window-border:#D9DCE1; --window-opacity:0.98;
+  --searchbox-bg:#FFFFFF; --searchbox-border:#D2D6DC; --searchbox-border-focus:#5B6470;
+  --text:#2B2F36; --placeholder:#98A0AC; --accent:#5B6470;
+  --tab-active:#5B6470; --tab-inactive:#98A0AC;
+  --result-bg:#F4F4F4; --result-hover:#ECEEF1; --result-selected:#E4E7EB;
+  --result-title:#2B2F36; --result-path:#666D78; --result-meta:#98A0AC;
+  --status-bg:#ECEEF1; --status-text:#98A0AC; --scrollbar:#C2C8D0;
+  --radius:10px; --search-radius:8px; --row-h:36px;
+}
+[data-theme="eye"] {
+  --window-bg:#FBFDF7; --window-border:#DCE6D2; --window-opacity:0.98;
+  --searchbox-bg:#F1F6EA; --searchbox-border:#CFE0C2; --searchbox-border-focus:#5B8C5A;
+  --text:#2E3A2C; --placeholder:#94A38C; --accent:#5B8C5A;
+  --tab-active:#5B8C5A; --tab-inactive:#94A38C;
+  --result-bg:#FBFDF7; --result-hover:#F3F8EC; --result-selected:#E3F0DA;
+  --result-title:#2E3A2C; --result-path:#64745C; --result-meta:#94A38C;
+  --status-bg:#F1F6EA; --status-text:#94A38C; --scrollbar:#C4D4B8;
+  --radius:10px; --search-radius:8px; --row-h:36px;
+}
+* { box-sizing:border-box; margin:0; padding:0; }
+body {
+  font-family:"Microsoft YaHei UI","Microsoft YaHei",Segoe UI,sans-serif;
+  background:#5A6472; padding:28px 20px 60px; font-size:13px; color:var(--text);
+}
+.page-title { color:#fff; font-size:18px; margin-bottom:6px; }
+.page-sub { color:#CFD6E0; font-size:12px; margin-bottom:18px; }
+.switcher { margin-bottom:26px; display:flex; gap:10px; align-items:center; }
+.switcher button {
+  border:1px solid rgba(255,255,255,.35); background:rgba(255,255,255,.12); color:#fff;
+  padding:7px 18px; border-radius:8px; cursor:pointer; font-size:13px;
+}
+.switcher button.on { background:#2F80ED; border-color:#2F80ED; }
+.state-label { color:#CFD6E0; font-size:12px; margin:22px 0 8px; }
+/* ===== App window mockup: 900px design width ===== */
+.win {
+  width:900px; margin:0 auto; background:var(--window-bg);
+  border:1px solid var(--window-border); border-radius:var(--radius);
+  box-shadow:0 18px 48px rgba(0,0,0,.35); overflow:hidden; opacity:var(--window-opacity);
+}
+.titlebar { display:flex; justify-content:flex-end; gap:14px; padding:8px 14px 0; }
+.titlebar span { width:12px; height:12px; border-radius:50%; display:inline-block; }
+.tb-min{background:#CBD2DC}.tb-max{background:#CBD2DC}.tb-close{background:#E06C6C}
+.searcharea { padding:10px 18px 12px; }
+.searchbox {
+  display:flex; align-items:center; gap:10px; height:42px; padding:0 14px;
+  background:var(--searchbox-bg); border:1px solid var(--searchbox-border);
+  border-radius:var(--search-radius);
+}
+.searchbox.focus { border-color:var(--searchbox-border-focus); }
+.searchbox .mag { color:var(--accent); font-size:16px; }
+.searchbox input {
+  flex:1; border:0; outline:0; background:transparent; font-size:15px;
+  color:var(--text); font-family:inherit;
+}
+.searchbox input::placeholder { color:var(--placeholder); }
+.searchbox .kbd {
+  font-size:11px; color:var(--result-meta); border:1px solid var(--window-border);
+  border-radius:4px; padding:2px 6px;
+}
+.modetab { display:flex; justify-content:space-between; align-items:center; padding:8px 20px 2px; }
+.modetab .tabs span { margin-right:18px; color:var(--tab-inactive); cursor:default; font-size:13px; }
+.modetab .tabs span.on { color:var(--tab-active); font-weight:600; }
+.modetab .engine { color:var(--tab-inactive); font-size:12px; }
+/* result rows */
+.results { padding:6px 12px 4px; }
+.row {
+  display:flex; align-items:center; gap:12px; height:var(--row-h); padding:0 10px;
+  border-radius:6px; background:var(--result-bg);
+}
+.row:hover { background:var(--result-hover); }
+.row.sel { background:var(--result-selected); }
+.row .ico { width:22px; text-align:center; font-size:15px; }
+.row .name { width:230px; color:var(--result-title); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.row .path { flex:1; color:var(--result-path); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.row .meta { width:150px; text-align:right; color:var(--result-meta); font-size:12px; }
+.hl { color:var(--accent); font-weight:600; }
+/* engine list (web mode) */
+.eng { display:flex; align-items:center; gap:12px; height:44px; padding:0 12px; border-radius:6px; }
+.eng.sel { background:var(--result-selected); }
+.eng .favicon { width:24px; height:24px; border-radius:6px; display:flex; align-items:center; justify-content:center; color:#fff; font-weight:700; font-size:12px; }
+.eng .en { width:160px; color:var(--result-title); }
+.eng .eu { flex:1; color:var(--result-path); font-size:12px; }
+.eng .ek { color:var(--result-meta); font-size:11px; border:1px solid var(--window-border); border-radius:4px; padding:2px 7px; }
+/* translation panel */
+.trans { padding:8px 20px 14px; }
+.trans .line { display:flex; padding:9px 0; border-bottom:1px dashed var(--window-border); }
+.trans .lab { width:56px; color:var(--result-meta); flex-shrink:0; }
+.trans .val { color:var(--result-title); }
+.trans .val.big { font-size:17px; }
+.trans .actions { margin-top:12px; display:flex; gap:10px; }
+.trans .actions button {
+  background:var(--accent); color:#fff; border:0; border-radius:6px; padding:6px 16px;
+  font-family:inherit; font-size:12px; cursor:pointer;
+}
+.trans .actions button.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+/* command card */
+.cmd { margin:6px 18px 16px; border:1px solid var(--window-border); border-radius:8px; padding:14px 16px; display:flex; gap:14px; align-items:center; }
+.cmd .cico { width:40px; height:40px; border-radius:8px; background:var(--result-selected); display:flex; align-items:center; justify-content:center; font-size:20px; }
+.cmd .cname { font-size:15px; color:var(--result-title); }
+.cmd .ctarget { font-size:12px; color:var(--result-path); margin-top:3px; }
+.cmd .chint { margin-left:auto; font-size:11px; color:var(--result-meta); }
+/* status bar */
+.status {
+  display:flex; justify-content:space-between; padding:8px 20px;
+  background:var(--status-bg); color:var(--status-text); font-size:11px;
+}
+</style>
+</head>
+<body>
+<div class="page-title">TYsearch 默认皮肤「简洁清新 fresh」渲染预览</div>
+<div class="page-sub">颜色令牌与设计方案 5.6.3 完全一致 · 900×560 设计尺寸 · 纯本地无外部资源</div>
+<div class="switcher">
+  <b style="color:#fff">皮肤：</b>
+  <button class="on" data-t="fresh" onclick="setTheme('fresh')">简洁清新（默认）</button>
+  <button data-t="dark" onclick="setTheme('dark')">暗夜黑</button>
+  <button data-t="gray" onclick="setTheme('gray')">简约灰</button>
+  <button data-t="eye" onclick="setTheme('eye')">护眼绿</button>
+</div>
+
+<div class="state-label">状态 1 / 本地文件搜索（默认态）</div>
+<div class="win">
+  <div class="titlebar"><span class="tb-min"></span><span class="tb-max"></span><span class="tb-close"></span></div>
+  <div class="searcharea">
+    <div class="searchbox focus"><span class="mag">🔍</span><input value="dwg"><span class="kbd">双击 Ctrl 唤起</span></div>
+  </div>
+  <div class="modetab"><div class="tabs"><span class="on">本地</span><span>网络</span></div><div class="engine">必应 ▾</div></div>
+  <div class="results">
+    <div class="row sel"><span class="ico">📁</span><span class="name">drawing 备份</span><span class="path">D:\Work\Projects2\TYcap\dwg</span><span class="meta">2026-10-28</span></div>
+    <div class="row"><span class="ico">📄</span><span class="name">layout_<span class="hl">dwg</span>.txt</span><span class="path">D:\Work\Projects2\TYsearch\docs</span><span class="meta">4 KB · 2026-11-01</span></div>
+    <div class="row"><span class="ico">📐</span><span class="name">board_rev3.<span class="hl">dwg</span></span><span class="path">D:\Work\Projects2\HV1926Z\hardware</span><span class="meta">1.2 MB · 2026-10-02</span></div>
+    <div class="row"><span class="ico">📐</span><span class="name">panel_A1.<span class="hl">dwg</span></span><span class="path">D:\Work\Projects2\LV450\export</span><span class="meta">860 KB · 2026-09-18</span></div>
+    <div class="row"><span class="ico">🗂️</span><span class="name"><span class="hl">dwg</span>_archive</span><span class="path">E:\archive\2025</span><span class="meta">2025-12-30</span></div>
+  </div>
+  <div class="status"><span>索引就绪 · 128 条 · 用时 6 ms</span><span>索引卷：C, D, E</span></div>
+</div>
+
+<div class="state-label">状态 2 / 网络搜索（Tab 切换，输入内容不丢失）</div>
+<div class="win">
+  <div class="titlebar"><span class="tb-min"></span><span class="tb-max"></span><span class="tb-close"></span></div>
+  <div class="searcharea">
+    <div class="searchbox focus"><span class="mag">🔍</span><input value="usb 协议 抓包"><span class="kbd">Enter 搜索</span></div>
+  </div>
+  <div class="modetab"><div class="tabs"><span>本地</span><span class="on">网络</span></div><div class="engine">当前：必应 ▾</div></div>
+  <div class="results">
+    <div class="eng sel"><span class="favicon" style="background:#2F80ED">B</span><span class="en">必应（默认）</span><span class="eu">cn.bing.com/search?q={q}</span><span class="ek">Ctrl+1</span></div>
+    <div class="eng"><span class="favicon" style="background:#5B6470">G</span><span class="en">Google</span><span class="eu">google.com/search?q={q}</span><span class="ek">Ctrl+2</span></div>
+    <div class="eng"><span class="favicon" style="background:#306EFF">百</span><span class="en">百度</span><span class="eu">baidu.com/s?wd={q}</span><span class="ek">Ctrl+3</span></div>
+    <div class="eng"><span class="favicon" style="background:#24292F">GH</span><span class="en">GitHub（自定义）</span><span class="eu">github.com/search?q={q}</span><span class="ek">Ctrl+4</span></div>
+  </div>
+  <div class="status"><span>Enter 用系统默认浏览器打开</span><span>共 4 个引擎</span></div>
+</div>
+
+<div class="state-label">状态 3 / 快捷翻译（fy 前缀，离线通道）</div>
+<div class="win">
+  <div class="titlebar"><span class="tb-min"></span><span class="tb-max"></span><span class="tb-close"></span></div>
+  <div class="searcharea">
+    <div class="searchbox focus"><span class="mag">🔍</span><input value="fy hello world"><span class="kbd">fy + 内容</span></div>
+  </div>
+  <div class="modetab"><div class="tabs"><span class="on">翻译</span><span>本地</span><span>网络</span></div><div class="engine">英语 → 简体中文 ▾</div></div>
+  <div class="trans">
+    <div class="line"><span class="lab">原文</span><span class="val">hello world</span></div>
+    <div class="line"><span class="lab">译文</span><span class="val big">你好，世界</span></div>
+    <div class="line"><span class="lab">语言</span><span class="val">自动检测（英语） → 简体中文</span></div>
+    <div class="line"><span class="lab">通道</span><span class="val">离线模型 OPUS-MT · 用时 42 ms · 未联网</span></div>
+    <div class="actions"><button>复制译文</button><button class="ghost">反向翻译</button><button class="ghost">打开网页版翻译</button></div>
+  </div>
+  <div class="status"><span>离线优先 · 无网络请求</span><span>模型：opus-mt-en-zh</span></div>
+</div>
+
+<div class="state-label">状态 4 / 自定义指令（jsq 启动计算器）</div>
+<div class="win">
+  <div class="titlebar"><span class="tb-min"></span><span class="tb-max"></span><span class="tb-close"></span></div>
+  <div class="searcharea">
+    <div class="searchbox focus"><span class="mag">🔍</span><input value="jsq" placeholder="空输入框按 Enter 打开设置"><span class="kbd">Enter 执行</span></div>
+  </div>
+  <div class="modetab"><div class="tabs"><span class="on">本地</span><span>网络</span></div><div class="engine">必应 ▾</div></div>
+  <div class="cmd">
+    <span class="cico">🧮</span>
+    <div><div class="cname">计算器 <span style="color:var(--result-meta);font-weight:400;font-size:12px">（内置指令 · 别名 calc）</span></div><div class="ctarget">ShellExecute · calc: · 关键字 jsq</div></div>
+    <span class="chint">↑↓ 选择 · Enter 执行</span>
+  </div>
+  <div class="status"><span>命中 1 条指令</span><span>危险动作需二次确认</span></div>
+</div>
+
+<script>
+function setTheme(t){
+  document.documentElement.setAttribute('data-theme',t);
+  document.querySelectorAll('.switcher button').forEach(function(b){
+    b.classList.toggle('on', b.getAttribute('data-t')===t);
+  });
+}
+var m = location.search.match(/theme=(\w+)/);
+if(m){ setTheme(m[1]); }
+</script>
+</body>
+</html>

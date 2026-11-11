@@ -1,0 +1,63 @@
+﻿Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "TYSearch.App", "src\TYSearch.App\TYSearch.App.csproj", "{26274156-4234-4212-86EC-7B95E6490C1A}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{13F3D6C2-2B95-42D6-B650-F5518B065E5A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TYSearch.Core", "src\TYSearch.Core\TYSearch.Core.csproj", "{38A71002-ED0F-4452-AE31-F3AD2A1983CE}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TYSearch.Index.Everything", "src\TYSearch.Index.Everything\TYSearch.Index.Everything.csproj", "{D9A7F771-6BF9-4B99-AB3B-6AFD4E58305A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TYSearch.Web", "src\TYSearch.Web\TYSearch.Web.csproj", "{1E4EC7A5-F6F3-4910-B8F4-AC1599A39117}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TYSearch.Commands", "src\TYSearch.Commands\TYSearch.Commands.csproj", "{2C1AE789-E05C-430D-B594-A26E0BD4D567}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TYSearch.Translate", "src\TYSearch.Translate\TYSearch.Translate.csproj", "{374E4406-AE1B-4F9C-9FA4-DDA4CF686248}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{26274156-4234-4212-86EC-7B95E6490C1A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{26274156-4234-4212-86EC-7B95E6490C1A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{26274156-4234-4212-86EC-7B95E6490C1A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{26274156-4234-4212-86EC-7B95E6490C1A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{38A71002-ED0F-4452-AE31-F3AD2A1983CE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{38A71002-ED0F-4452-AE31-F3AD2A1983CE}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{38A71002-ED0F-4452-AE31-F3AD2A1983CE}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{38A71002-ED0F-4452-AE31-F3AD2A1983CE}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D9A7F771-6BF9-4B99-AB3B-6AFD4E58305A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D9A7F771-6BF9-4B99-AB3B-6AFD4E58305A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D9A7F771-6BF9-4B99-AB3B-6AFD4E58305A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D9A7F771-6BF9-4B99-AB3B-6AFD4E58305A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1E4EC7A5-F6F3-4910-B8F4-AC1599A39117}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1E4EC7A5-F6F3-4910-B8F4-AC1599A39117}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1E4EC7A5-F6F3-4910-B8F4-AC1599A39117}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1E4EC7A5-F6F3-4910-B8F4-AC1599A39117}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2C1AE789-E05C-430D-B594-A26E0BD4D567}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2C1AE789-E05C-430D-B594-A26E0BD4D567}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2C1AE789-E05C-430D-B594-A26E0BD4D567}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2C1AE789-E05C-430D-B594-A26E0BD4D567}.Release|Any CPU.Build.0 = Release|Any CPU
+		{374E4406-AE1B-4F9C-9FA4-DDA4CF686248}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{374E4406-AE1B-4F9C-9FA4-DDA4CF686248}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{374E4406-AE1B-4F9C-9FA4-DDA4CF686248}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{374E4406-AE1B-4F9C-9FA4-DDA4CF686248}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {C782BE4A-2E6D-45B5-B358-0F93A442CB03}
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{38A71002-ED0F-4452-AE31-F3AD2A1983CE} = {13F3D6C2-2B95-42D6-B650-F5518B065E5A}
+		{D9A7F771-6BF9-4B99-AB3B-6AFD4E58305A} = {13F3D6C2-2B95-42D6-B650-F5518B065E5A}
+		{1E4EC7A5-F6F3-4910-B8F4-AC1599A39117} = {13F3D6C2-2B95-42D6-B650-F5518B065E5A}
+		{2C1AE789-E05C-430D-B594-A26E0BD4D567} = {13F3D6C2-2B95-42D6-B650-F5518B065E5A}
+		{374E4406-AE1B-4F9C-9FA4-DDA4CF686248} = {13F3D6C2-2B95-42D6-B650-F5518B065E5A}
+	EndGlobalSection
+EndGlobal

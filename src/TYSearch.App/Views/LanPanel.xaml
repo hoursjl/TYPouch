@@ -1,0 +1,135 @@
+<UserControl x:Class="TYSearch.App.Views.LanPanel"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ FontFamily="{DynamicResource UiFontFamily}" Foreground="{DynamicResource ResultTitleBrush}">
+ <UserControl.Resources>
+  <BooleanToVisibilityConverter x:Key="BoolVisibility" />
+  <Style x:Key="LanListItem" TargetType="ListBoxItem">
+   <Setter Property="Foreground" Value="{DynamicResource ResultTitleBrush}" />
+   <Setter Property="Background" Value="Transparent" />
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5"><ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" /></Border>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="Button">
+   <Setter Property="Background" Value="{DynamicResource SearchBoxBackgroundBrush}" />
+   <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+   <Setter Property="BorderThickness" Value="0" /><Setter Property="Padding" Value="8,5" />
+   <Setter Property="Margin" Value="2" /><Setter Property="FontSize" Value="11" /><Setter Property="Cursor" Value="Hand" />
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+    </Border>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="TextBox">
+   <Setter Property="Background" Value="{DynamicResource SearchBoxBackgroundBrush}" />
+   <Setter Property="Foreground" Value="{DynamicResource SearchBoxTextBrush}" />
+   <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}" />
+   <Setter Property="BorderBrush" Value="{DynamicResource SearchBoxBorderBrush}" />
+   <Setter Property="Padding" Value="7,5" />
+  </Style>
+ </UserControl.Resources>
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+  <Border BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="0,0,0,1" Padding="6,3,6,7">
+   <DockPanel LastChildFill="False">
+    <WrapPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+     <TextBlock Text="本机 " Foreground="{DynamicResource ResultMetaBrush}" VerticalAlignment="Center" FontSize="11" />
+     <TextBlock Text="{Binding MyName}" FontWeight="SemiBold" VerticalAlignment="Center" />
+     <Button x:Name="RenameButton" Content="改名" Click="OnRename" ToolTip="修改客户端名称" />
+    </WrapPanel>
+    <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+     <TextBlock Text="{Binding ServiceText}" Foreground="{DynamicResource ResultPathBrush}" VerticalAlignment="Center" FontSize="11" Margin="5,0" />
+     <Button x:Name="RefreshClientsButton" Content="刷新" Click="OnRefresh" ToolTip="重新发现局域网客户端" />
+     <Button Content="接收设置" Click="OnReceiveSettings" />
+    </WrapPanel>
+   </DockPanel>
+  </Border>
+  <Grid Grid.Row="1">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="190" MinWidth="150" /><ColumnDefinition Width="*" MinWidth="260" /><ColumnDefinition Width="5" /><ColumnDefinition Width="290" MinWidth="240" /></Grid.ColumnDefinitions>
+   <Border BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="0,0,1,0" Background="{DynamicResource WindowBackgroundBrush}">
+    <Grid>
+     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+     <DockPanel Margin="7,6"><TextBlock Text="局域网设备" FontWeight="SemiBold" VerticalAlignment="Center" FontSize="12" /></DockPanel>
+     <ListBox x:Name="DeviceList" Grid.Row="1" ItemsSource="{Binding DevicesView}" SelectedItem="{Binding Selected, Mode=TwoWay}" SelectionChanged="OnDeviceChanged" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource ResultTitleBrush}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource LanListItem}"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Foreground" Value="{DynamicResource ResultTitleBrush}" /><Setter Property="Padding" Value="5,6" /><Setter Property="Margin" Value="1,2" /><Setter Property="Background" Value="Transparent" /><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{DynamicResource ResultSelectedBrush}" /></Trigger></Style.Triggers></Style></ListBox.ItemContainerStyle>
+      <ListBox.GroupStyle><GroupStyle><GroupStyle.ContainerStyle><Style TargetType="GroupItem"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="GroupItem"><Expander IsExpanded="True" Margin="0,4"><Expander.Header><StackPanel Orientation="Horizontal"><TextBlock Text="{Binding Name}" FontSize="11" Foreground="{DynamicResource ResultPathBrush}" /><TextBlock Text="{Binding ItemCount, StringFormat=  ({0})}" FontSize="10" Foreground="{DynamicResource ResultMetaBrush}" /></StackPanel></Expander.Header><ItemsPresenter /></Expander></ControlTemplate></Setter.Value></Setter></Style></GroupStyle.ContainerStyle></GroupStyle></ListBox.GroupStyle>
+      <ListBox.ItemTemplate><DataTemplate><StackPanel><DockPanel><Border DockPanel.Dock="Right" Background="#E33448" CornerRadius="10" MinWidth="20" Height="20" Padding="5,0" Margin="5,0,0,0" Visibility="{Binding HasUnread, Converter={StaticResource BoolVisibility}}"><TextBlock Text="{Binding UnreadLabel}" Foreground="White" FontWeight="Bold" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center" /></Border><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource ResultTitleBrush}" /></DockPanel><TextBlock Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" Margin="0,3,0,0">
+       <Run><Run.Style><Style TargetType="Run">
+        <Setter Property="Text" Value="离线" /><Setter Property="Foreground" Value="{DynamicResource ResultMetaBrush}" />
+        <Style.Triggers><DataTrigger Binding="{Binding Online}" Value="True"><Setter Property="Text" Value="在线" /><Setter Property="Foreground" Value="#198754" /></DataTrigger></Style.Triggers>
+       </Style></Run.Style></Run><Run Text=" · " /><Run Text="{Binding Peer.ProtocolLabel, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding Peer.Address, Mode=OneWay}" /><Run Text=":" /><Run Text="{Binding Peer.Port, Mode=OneWay}" />
+      </TextBlock></StackPanel></DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+     <WrapPanel Grid.Row="2" Margin="4,5"><Button Content="网段管理" Click="OnNetworks" /><Button Content="管理分组" Click="OnGroups" /></WrapPanel>
+    </Grid>
+   </Border>
+   <Grid Grid.Column="1" AllowDrop="True" PreviewDragOver="OnDragOver" Drop="OnDrop">
+    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+    <StackPanel Margin="12,8,10,6">
+     <DockPanel><Button DockPanel.Dock="Right" Content="移动分组" Click="OnMoveGroup" /><TextBlock Text="{Binding SelectedTitle}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" /></DockPanel>
+     <TextBlock Text="{Binding SelectedDetail}" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" TextTrimming="CharacterEllipsis" Margin="0,4" />
+     <Button Content="清空记录" Click="OnClearConversation" HorizontalAlignment="Right" />
+    </StackPanel>
+    <ListBox Grid.Row="1" x:Name="ConversationList" ItemsSource="{Binding RecordsView}" BorderThickness="0" Background="{DynamicResource ResultBackgroundBrush}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.ScrollChanged="OnConversationScroll" VirtualizingPanel.IsVirtualizing="True">
+     <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource LanListItem}"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="0" /><Setter Property="Focusable" Value="False" /></Style></ListBox.ItemContainerStyle>
+     <ListBox.ItemTemplate><DataTemplate>
+      <Border Margin="9,5" Padding="11,9" CornerRadius="8">
+       <Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource SearchBoxBackgroundBrush}" /><Style.Triggers><DataTrigger Binding="{Binding Outgoing}" Value="True"><Setter Property="Background" Value="{DynamicResource ResultSelectedBrush}" /></DataTrigger></Style.Triggers></Style></Border.Style>
+       <StackPanel>
+        <TextBlock Text="{Binding Heading}" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" Margin="0,0,0,4" />
+        <TextBlock Text="{Binding Content}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ResultTitleBrush}" />
+        <TextBlock Text="{Binding Details}" Foreground="{DynamicResource ResultMetaBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0" />
+        <TextBlock Text="{Binding SpeedText}" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,4,0,0" />
+        <WrapPanel>
+         <Button Content="打开" Tag="{Binding}" Click="OnOpenFile" Visibility="{Binding CanOpen, Converter={StaticResource BoolVisibility}}" />
+         <Button Content="打开文件夹" Tag="{Binding}" Click="OnOpenLocation" Visibility="{Binding CanOpen, Converter={StaticResource BoolVisibility}}" />
+         <Button Content="再次发送" Tag="{Binding}" Click="OnRetryFile" Visibility="{Binding CanRetry, Converter={StaticResource BoolVisibility}}" />
+        </WrapPanel>
+       </StackPanel>
+      </Border>
+     </DataTemplate></ListBox.ItemTemplate>
+    </ListBox>
+    <Border Grid.Row="2" BorderBrush="{DynamicResource SearchBoxBorderBrush}" BorderThickness="1" CornerRadius="8" Margin="10,6,10,8" Padding="8,6">
+     <StackPanel>
+      <TextBox x:Name="MessageInput" Height="68" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxLength="8000" PreviewKeyDown="OnMessageKeyDown" ToolTip="Enter发送消息，Shift+Enter换行。拖入或粘贴文件立即发起独立文件邀请。" />
+      <DockPanel Margin="0,5,0,0">
+       <Button x:Name="SendButton" DockPanel.Dock="Right" Content="发送消息" Click="OnSend" IsEnabled="{Binding CanSend}" />
+       <WrapPanel><Button Content="文件" Click="OnPickFiles" IsEnabled="{Binding CanSend}" /><Button Content="文件夹" Click="OnPickFolder" IsEnabled="{Binding CanSendFolder}" ToolTipService.ShowOnDisabled="True" ToolTip="文件夹传输需对方使用 TYsearch；第三方互通支持普通文件" /></WrapPanel>
+      </DockPanel>
+     </StackPanel>
+    </Border>
+   </Grid>
+   <GridSplitter Grid.Column="2" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="{DynamicResource WindowBorderBrush}" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+   <Border Grid.Column="3" BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="1,0,0,0" AllowDrop="True" PreviewDragOver="OnDragOver" Drop="OnDrop">
+    <Grid Margin="7,8,7,6">
+     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+     <StackPanel Margin="4,0,4,8"><TextBlock Text="文件传输" FontWeight="SemiBold" FontSize="13" /><TextBlock Text="拖入即发起邀请，与消息独立" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" Margin="0,4,0,0" /></StackPanel>
+     <ListBox x:Name="TransferList" Grid.Row="1" ItemsSource="{Binding TasksView}" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.ScrollChanged="OnTransferScroll">
+      <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource LanListItem}"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="0" /><Setter Property="Focusable" Value="False" /></Style></ListBox.ItemContainerStyle>
+      <ListBox.ItemTemplate><DataTemplate>
+       <Border Background="{DynamicResource SearchBoxBackgroundBrush}" CornerRadius="7" Padding="9" Margin="2,0,2,8">
+        <StackPanel>
+         <TextBlock Text="{Binding FileName}" Foreground="{DynamicResource ResultTitleBrush}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding FileName}" />
+         <TextBlock Text="{Binding TotalBytes, StringFormat=总大小：{0:N0} 字节}" FontSize="10" Foreground="{DynamicResource ResultMetaBrush}" Margin="0,4" />
+         <ProgressBar Value="{Binding Percent, Mode=OneWay}" Maximum="100" Height="5" Background="{DynamicResource SearchBoxBorderBrush}" Foreground="{DynamicResource AccentBrush}" />
+         <TextBlock Text="{Binding Details}" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,5,0,0" />
+         <TextBlock Text="{Binding SpeedText}" FontSize="10" TextWrapping="Wrap" Foreground="{DynamicResource ResultMetaBrush}" Margin="0,4,0,0" />
+         <WrapPanel Visibility="{Binding CanReceive, Converter={StaticResource BoolVisibility}}">
+          <Button Content="保存" Tag="{Binding}" Click="OnSaveFile" /><Button Content="另存为" Tag="{Binding}" Click="OnSaveAsFile" /><Button Content="拒绝" Tag="{Binding}" Click="OnRejectFile" />
+         </WrapPanel>
+         <WrapPanel>
+          <Button Content="主动发送" Tag="{Binding}" Click="OnForceTransfer" Visibility="{Binding CanActivate, Converter={StaticResource BoolVisibility}}" ToolTip="免接收确认，保存到对方预设目录" />
+          <Button Content="取消" Tag="{Binding}" Click="OnCancelTransfer" Visibility="{Binding CanCancel, Converter={StaticResource BoolVisibility}}" />
+         </WrapPanel>
+        </StackPanel>
+       </Border>
+      </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+     <StackPanel Grid.Row="2"><TextBlock Text="{Binding SelectedPendingFiles, StringFormat=待接收 {0} 项}" Margin="4" FontSize="10" Foreground="{DynamicResource ResultMetaBrush}" /><WrapPanel><Button Content="全部保存" Click="OnSaveAll" /><Button Content="全部另存为" Click="OnSaveAsAll" /><Button Content="全部拒绝" Click="OnRejectAll" /></WrapPanel></StackPanel>
+    </Grid>
+   </Border>
+  </Grid>
+ </Grid>
+</UserControl>

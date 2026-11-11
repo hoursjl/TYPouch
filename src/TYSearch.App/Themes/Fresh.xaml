@@ -1,0 +1,38 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+
+    <!-- Fresh (default): Apple HIG light, off-white surface with system blue accent -->
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#FBFBFD" />
+    <SolidColorBrush x:Key="WindowBorderBrush" Color="#E3E6EC" />
+    <SolidColorBrush x:Key="SearchBoxBackgroundBrush" Color="#F2F3F5" />
+    <SolidColorBrush x:Key="SearchBoxBorderBrush" Color="#DDE1E8" />
+    <SolidColorBrush x:Key="SearchBoxBorderFocusedBrush" Color="#0A84FF" />
+    <SolidColorBrush x:Key="SearchBoxTextBrush" Color="#1D1D1F" />
+    <SolidColorBrush x:Key="PlaceholderBrush" Color="#9AA0A6" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#0A84FF" />
+    <SolidColorBrush x:Key="ModeTabActiveTextBrush" Color="#0A84FF" />
+    <SolidColorBrush x:Key="ModeTabInactiveTextBrush" Color="#86868B" />
+    <SolidColorBrush x:Key="ResultBackgroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="ResultHoverBrush" Color="#F5F7FA" />
+    <SolidColorBrush x:Key="ResultSelectedBrush" Color="#E8F0FE" />
+    <SolidColorBrush x:Key="ResultTitleBrush" Color="#1D1D1F" />
+    <SolidColorBrush x:Key="ResultPathBrush" Color="#6E6E73" />
+    <SolidColorBrush x:Key="ResultMetaBrush" Color="#86868B" />
+    <SolidColorBrush x:Key="KeywordHighlightBrush" Color="#0A84FF" />
+    <SolidColorBrush x:Key="StatusBarBackgroundBrush" Color="#F5F6F8" />
+    <SolidColorBrush x:Key="StatusBarTextBrush" Color="#86868B" />
+    <SolidColorBrush x:Key="ScrollbarThumbBrush" Color="#C7CCD4" />
+
+    <!-- Apple-inspired metrics: large continuous corners, airy rows -->
+    <CornerRadius x:Key="WindowCornerRadius">14</CornerRadius>
+    <CornerRadius x:Key="SearchBoxCornerRadius">10</CornerRadius>
+    <sys:Double x:Key="RowHeightValue">38</sys:Double>
+    <sys:Double x:Key="WindowOpacityValue">0.98</sys:Double>
+
+    <FontFamily x:Key="UiFontFamily">Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI</FontFamily>
+    <FontFamily x:Key="MonoFontFamily">Cascadia Code, Consolas</FontFamily>
+    <sys:Double x:Key="BaseFontSize">13</sys:Double>
+
+</ResourceDictionary>
