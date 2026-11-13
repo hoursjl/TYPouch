@@ -15,6 +15,7 @@ using TYSearch.Core.Lan;
 using TYSearch.App.Commands;
 using TYSearch.App.Config;
 using TYSearch.App.Search;
+using TYSearch.App.Services;
 using TYSearch.Commands;
 using TYSearch.Core.Routing;
 using TYSearch.Core.Searching;
@@ -34,6 +35,9 @@ public partial class SearchWindow : Window
     private Point? _lanPosition;
     private HwndSource? _nativeSource;
     private DispatcherOperation? _deferredResize;
+    private DispatcherOperation? _deferredQueryFocus;
+    private CancellationTokenSource? _activationRequest;
+    private AppLog? _diagnosticLog;
     private IntPtr _resizeWParam, _resizeLParam;
     private readonly DispatcherTimer _lanSizeSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
 
@@ -65,6 +69,10 @@ public partial class SearchWindow : Window
     // Requests settings for empty input or offline model setup.
     public event Action? OpenSettingsRequested;
     public event Action? OpenHelpRequested;
+    public event Action? ScreenshotRequested;
+
+    // Forward the application's existing bounded log without creating a fallback instance.
+    internal AppLog? LanDiagnosticLog { set { _diagnosticLog = value; LanView.DiagnosticLog = value; } }
 
     public SearchWindow()
     {
@@ -76,6 +84,7 @@ public partial class SearchWindow : Window
         };
         Closed += (_, _) =>
         {
+            CancelActivationRequest();
             _deferredResize?.Abort();
             _nativeSource?.RemoveHook(DeferReentrantResize);
             _nativeSource = null;
@@ -91,13 +100,19 @@ public partial class SearchWindow : Window
         _lanSizeSaveTimer.Tick += (_, _) => { _lanSizeSaveTimer.Stop(); SaveLanSize(); };
         QueryBox.TextChanged += OnQueryTextChanged;
         LanView.DialogStateChanged += active => _lanDialogDepth = Math.Max(0, _lanDialogDepth + (active ? 1 : -1));
-        Activated += (_, _) => LanView.UpdateReadVisibility();
+        Activated += (_, _) =>
+        {
+            LanView.UpdateReadVisibility();
+            if (_activationRequest is { } request) QueueQueryFocus(request);
+        };
+        PreviewMouseDown += (_, _) => CancelActivationRequest();
         IsVisibleChanged += (_, _) => LanView.UpdateReadVisibility();
         // Cancel in-flight queries as soon as the window leaves the screen.
         IsVisibleChanged += (_, e) =>
         {
             if (false.Equals(e.NewValue))
             {
+                CancelActivationRequest();
                 _autoCommandTimer.Stop();
                 _controller?.CancelRunning();
                 CancelTranslation();
@@ -122,7 +137,7 @@ public partial class SearchWindow : Window
         {
             var attention = _lan.Records.Where(r => !r.Outgoing && ((!r.IsFile && r.State != "Read") || (r.IsFile && !r.FileNoticeSeen))).ToArray();
             var wanted = attention.Any(r => r.PeerId == peerId) ? peerId : attention.FirstOrDefault()?.PeerId ?? peerId;
-            if (_lan.Devices.FirstOrDefault(d => d.Id == wanted) is { } device) _lan.Selected = device;
+            if (wanted is not null) _lan.SelectConversationPeer(wanted);
         }
         PresentWindow();
     }
@@ -140,13 +155,7 @@ public partial class SearchWindow : Window
     }
     private void OnLocalMode(object sender, RoutedEventArgs e) => SetMode(SearchMode.Local);
     private void OnWebMode(object sender, RoutedEventArgs e) => SetMode(SearchMode.Web);
-    private async void OnLanMode(object sender, RoutedEventArgs e)
-    {
-        SetMode(SearchMode.Lan);
-        if (_lan is not null && !_lan.Running)
-            try { await _lan.SetEnabledAsync(true); }
-            catch (Exception ex) when (LanController.Expected(ex)) { SetStatusMessage("局域网启动失败：" + ex.Message, true); }
-    }
+    private void OnLanMode(object sender, RoutedEventArgs e) => SetMode(SearchMode.Lan);
     public void Attach(LocalSearchController controller)
     {
         _controller = controller;
@@ -237,12 +246,53 @@ public partial class SearchWindow : Window
         PresentWindow();
     }
 
-    private void PresentWindow()
+    private async void PresentWindow()
     {
+        CancelActivationRequest();
+        var request = _activationRequest = new CancellationTokenSource(TimeSpan.FromMilliseconds(350));
+        var cancellation = request.Token;
+        var foreground = ForegroundActivation.CaptureForeground();
         PositionWindow();
         Show();
         Activate();
-        QueryBox.Focus();
+        FocusManager.SetFocusedElement(this, QueryBox);
+        var handle = new WindowInteropHelper(this).Handle;
+        if (ForegroundActivation.OwnsKeyboard(handle))
+        {
+            QueryBox.Focus();
+            QueueQueryFocus(request);
+            return;
+        }
+        await ForegroundActivation.RequestAsync(handle, foreground, cancellation);
+        if (ReferenceEquals(_activationRequest, request)) QueueQueryFocus(request);
+    }
+
+    private void QueueQueryFocus(CancellationTokenSource request)
+    {
+        _deferredQueryFocus?.Abort();
+        _deferredQueryFocus = Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (!ReferenceEquals(_activationRequest, request)) return;
+            if (request.IsCancellationRequested) { CancelActivationRequest(); return; }
+            if (IsVisible && IsActive && ForegroundActivation.OwnsKeyboard(new WindowInteropHelper(this).Handle))
+            {
+                // Loaded/layout work must finish before the explicit invocation's final focus.
+                FocusManager.SetFocusedElement(this, QueryBox);
+                Keyboard.Focus(QueryBox);
+            }
+            else if (IsVisible)
+                _diagnosticLog?.TryWrite(AppLogEvent.SearchActivationFailed, AppLogLevel.Warning);
+            CancelActivationRequest();
+        });
+    }
+
+    private void CancelActivationRequest()
+    {
+        _deferredQueryFocus?.Abort();
+        _deferredQueryFocus = null;
+        _activationRequest?.Cancel();
+        _activationRequest?.Dispose();
+        _activationRequest = null;
     }
 
     private void ResetState()
@@ -650,6 +700,11 @@ public partial class SearchWindow : Window
 
     private void OnOpenModelSettings(object sender, RoutedEventArgs e) => OpenSettingsRequested?.Invoke();
     private void OnOpenHelp(object sender, RoutedEventArgs e) => OpenHelpRequested?.Invoke();
+    private void OnScreenshot(object sender, RoutedEventArgs e)
+    {
+        Hide();
+        Dispatcher.BeginInvoke(() => ScreenshotRequested?.Invoke());
+    }
 
     private void UpdateEmptyHint()
     {
@@ -673,6 +728,7 @@ public partial class SearchWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key is not (Key.LeftCtrl or Key.RightCtrl)) CancelActivationRequest();
         // One held key must never count as both steps of a dangerous confirmation.
         if (e.Key == Key.Enter && e.IsRepeat)
         {
@@ -1063,6 +1119,7 @@ public partial class SearchWindow : Window
 
     private void OnDeactivated(object sender, EventArgs e)
     {
+        CancelActivationRequest();
         LanView.UpdateReadVisibility();
         // LAN stays visible while the user switches to Explorer to prepare a drop.
         if (_mode != SearchMode.Lan && _behavior.CloseOnFocusLoss && !_fileActionActive && _lanDialogDepth == 0 && !ResultContextMenu.IsOpen)

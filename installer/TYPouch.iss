@@ -1,4 +1,4 @@
-#ifndef AppVersion
+﻿#ifndef AppVersion
   #error AppVersion must be supplied by package.ps1.
 #endif
 #ifndef PayloadDirectory
@@ -7,19 +7,30 @@
 #ifndef OutputDirectory
   #error OutputDirectory must be supplied by package.ps1.
 #endif
-#define ProductName "TYsearch"
+#ifndef PackageVariant
+  #define PackageVariant "Full"
+#endif
+#if PackageVariant != "Full" && PackageVariant != "Light"
+  #error PackageVariant must be Full or Light.
+#endif
+#if PackageVariant == "Full"
+  #ifndef ModelFilesInclude
+    #error ModelFilesInclude must be supplied for Full packages.
+  #endif
+#endif
+#define ProductName "TYPouch"
 #define ProductId "{9A7F9151-687F-4BE8-AC87-5D4F0A3381C6}"
 
 [Setup]
 AppId={{#ProductId}
 AppName={#ProductName}
 AppVersion={#AppVersion}
-AppVerName={#ProductName} {#AppVersion}
+AppVerName={#ProductName} {#AppVersion} {#PackageVariant}
 AppPublisher={#ProductName}
 VersionInfoVersion={#AppVersion}.0
 VersionInfoProductName={#ProductName}
-VersionInfoDescription=TYsearch 安装程序
-DefaultDirName={localappdata}\Programs\TYsearch
+VersionInfoDescription=TYPouch 安装程序
+DefaultDirName={localappdata}\Programs\TYPouch
 DefaultGroupName={#ProductName}
 DisableProgramGroupPage=no
 PrivilegesRequired=lowest
@@ -27,14 +38,14 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 CloseApplications=yes
-CloseApplicationsFilter=TYSearch.exe
+CloseApplicationsFilter=TYPouch.exe,TYSearch.exe
 RestartApplications=no
-UninstallDisplayIcon={app}\TYSearch.exe
+UninstallDisplayIcon={app}\TYPouch.exe
 UninstallDisplayName={#ProductName} {#AppVersion}
 SetupIconFile=..\src\TYSearch.App\Assets\AppIcon.ico
 OutputDir={#OutputDirectory}
-OutputBaseFilename=TYsearch-{#AppVersion}-Setup-win-x64
-Compression=lzma2/fast
+OutputBaseFilename=TYPouch-{#AppVersion}-{#PackageVariant}-Setup-win-x64
+Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 InfoBeforeFile={#PayloadDirectory}\RELEASE-NOTES.txt
@@ -46,26 +57,33 @@ DisableWelcomePage=no
 Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
-Name: "autostart"; Description: "登录 Windows 后自动启动 TYsearch"; GroupDescription: "启动选项："
+Name: "autostart"; Description: "登录 Windows 后自动启动 TYPouch"; GroupDescription: "启动选项："
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
 
 [Files]
 Source: "{#PayloadDirectory}\*"; DestDir: "{app}"; Excludes: "data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#PayloadDirectory}\data\models\*"; DestDir: "{app}\data\models"; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
+#if PackageVariant == "Full"
+  #include ModelFilesInclude
+#endif
+
+[InstallDelete]
+Type: files; Name: "{app}\TYSearch.dll"
+Type: files; Name: "{app}\TYSearch.deps.json"
+Type: files; Name: "{app}\TYSearch.runtimeconfig.json"
 
 [Dirs]
 Name: "{app}\data"; Flags: uninsneveruninstall
 
 [Icons]
-Name: "{group}\TYsearch"; Filename: "{app}\TYSearch.exe"; WorkingDir: "{app}"
-Name: "{group}\卸载 TYsearch"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\TYsearch"; Filename: "{app}\TYSearch.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\TYPouch"; Filename: "{app}\TYPouch.exe"; WorkingDir: "{app}"
+Name: "{group}\卸载 TYPouch"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\TYPouch"; Filename: "{app}\TYPouch.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TYsearch"; ValueData: """{app}\TYSearch.exe"""; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TYsearch"; ValueData: """{app}\TYPouch.exe"""; Tasks: autostart
 
 [Run]
-Filename: "{app}\TYSearch.exe"; Description: "运行 TYsearch"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\TYPouch.exe"; Description: "运行 TYPouch"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const
@@ -75,6 +93,23 @@ var
   PreviousDirectory: String;
   StartupConfigured: Boolean;
   StartupDefaultPending: Boolean;
+
+function NeedsModelFile(const Relative, ExpectedSHA256: String): Boolean;
+var
+  Target: String;
+begin
+  Target := AddBackslash(ExpandConstant('{app}\data\models')) + Relative;
+  Result := True;
+  if FileExists(Target) then
+  begin
+    try
+      { Content hashes repair modified files even if size and timestamps are unchanged. }
+      Result := CompareText(GetSHA256OfFile(Target), ExpectedSHA256) <> 0;
+    except
+      Result := True;
+    end;
+  end;
+end;
 
 procedure InitializeWizard;
 begin
@@ -93,7 +128,10 @@ procedure RegisterExtraCloseApplicationsResources;
 begin
   { Also close the previous installation when the user chooses a new directory. }
   if PreviousDirectory <> '' then
+  begin
+    RegisterExtraCloseApplicationsResource(True, AddBackslash(PreviousDirectory) + 'TYPouch.exe');
     RegisterExtraCloseApplicationsResource(True, AddBackslash(PreviousDirectory) + 'TYSearch.exe');
+  end;
 end;
 
 function InitializeUninstall: Boolean;
@@ -101,7 +139,7 @@ begin
   Result := False;
   { Setup uses Restart Manager; uninstall still protects a running application. }
   while CheckForMutexes('TYSearch.App.SingleInstance') do
-    if SuppressibleMsgBox('TYsearch 正在运行，请先退出程序再继续卸载。',
+    if SuppressibleMsgBox('TYPouch 正在运行，请先退出程序再继续卸载。',
       mbInformation, MB_OKCANCEL, IDCANCEL) <> IDOK then Exit;
   Result := True;
 end;
@@ -128,7 +166,8 @@ end;
 function IsOwnedStartup(const Command, Directory: String): Boolean;
 begin
   Result := (Directory <> '') and
-    (CompareText(Command, '"' + AddBackslash(Directory) + 'TYSearch.exe"') = 0);
+    ((CompareText(Command, '"' + AddBackslash(Directory) + 'TYPouch.exe"') = 0) or
+     (CompareText(Command, '"' + AddBackslash(Directory) + 'TYSearch.exe"') = 0));
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

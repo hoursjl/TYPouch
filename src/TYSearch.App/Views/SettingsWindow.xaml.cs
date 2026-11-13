@@ -35,6 +35,7 @@ public partial class SettingsWindow : Window
     public event Action? IndexInitializationRequested;
     public event Action? HelpRequested;
     internal string? SearchShortcutNotice { get; set; }
+    internal string? ScreenshotShortcutNotice { get; set; }
 
     public SettingsWindow() : this(AppConfig.CreateDefault()) { }
 
@@ -51,11 +52,13 @@ public partial class SettingsWindow : Window
             e.Handled = true;
         };
         SearchShortcutKey.Items.Add(new ComboBoxItem { Content = "空格", Tag = 0x20 });
+        ScreenshotKey.Items.Add(new ComboBoxItem { Content = "空格", Tag = 0x20 });
         foreach (var letter in Enumerable.Range('A', 26))
         {
             var label = ((char)letter).ToString();
             SelectionKey.Items.Add(new ComboBoxItem { Content = label, Tag = letter });
             SearchShortcutKey.Items.Add(new ComboBoxItem { Content = label, Tag = letter });
+            ScreenshotKey.Items.Add(new ComboBoxItem { Content = label, Tag = letter });
         }
         DataContext = _draft.Config;
         EngineList.ItemsSource = _draft.Engines;
@@ -334,8 +337,9 @@ public partial class SettingsWindow : Window
             if (_customSkinSource is not null) _draft.Config.Appearance.UserSkinDir = SettingsSkin.Install(_customSkinSource, _skinRoot, _draft.Config.Appearance.CurrentSkin);
             var snapshot = _draft.Snapshot();
             SearchShortcutNotice = null;
+            ScreenshotShortcutNotice = null;
             ConfigSaved.Invoke(snapshot);
-            if (SearchShortcutNotice is { } notice) SetStatus("设置已保存。" + notice, true);
+            if ((ScreenshotShortcutNotice ?? SearchShortcutNotice) is { } notice) SetStatus("设置已保存。" + notice, true);
             else SetStatus("设置已保存。");
             return true;
         }

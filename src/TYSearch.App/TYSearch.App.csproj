@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -7,18 +7,24 @@
     <Nullable>enable</Nullable>
     <UseWPF>true</UseWPF>
     <RootNamespace>TYSearch.App</RootNamespace>
-    <AssemblyName>TYSearch</AssemblyName>
-    <Version>0.2.9</Version>
-    <FileVersion>0.2.9.0</FileVersion>
-    <AssemblyVersion>0.2.9.0</AssemblyVersion>
-    <InformationalVersion>0.2.9</InformationalVersion>
+    <AssemblyName>TYPouch</AssemblyName>
+    <Product>TYPouch</Product>
+    <Title>TYPouch</Title>
+    <Version>0.3.25</Version>
+    <FileVersion>0.3.25.0</FileVersion>
+    <AssemblyVersion>0.3.25.0</AssemblyVersion>
+    <InformationalVersion>0.3.25</InformationalVersion>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <Resource Include="Assets\AppIcon.ico" />
     <Resource Include="Assets\TrayIcon.ico" />
+    <EmbeddedResource Include="Assets\PouchFrames.png" />
     <Resource Include="Assets\SearchEngines\*.ico" />
+    <Content Include="Runtime\ocr_worker.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Runtime\ocr_rapid_worker.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Runtime\ocr_wx_worker.py;Runtime\ocr_wx_bridge.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\USER_GUIDE.md" Link="USER_GUIDE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\vendor\Everything\Everything.exe;..\..\vendor\Everything\Everything.lng;..\..\vendor\Everything\License.txt;..\..\vendor\Everything\Everything-Setup.exe"

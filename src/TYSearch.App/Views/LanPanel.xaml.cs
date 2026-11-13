@@ -1,6 +1,8 @@
-﻿using System.Collections.Specialized;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Security;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,6 +11,8 @@ using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 using TYSearch.App.Lan;
+using TYSearch.App.Search;
+using TYSearch.App.Services;
 using TYSearch.Core.Lan;
 
 namespace TYSearch.App.Views;
@@ -18,11 +22,19 @@ public partial class LanPanel : UserControl
     private LanController? _controller;
     private bool _atBottom = true;
     private bool _sendActive;
+    private long? _lastDragEnterLog;
+    private long? _lastDragOverErrorLog;
+    internal AppLog? DiagnosticLog { get; set; }
     private readonly Dictionary<string, string> _drafts = new();
+    // Keep clipboard access local to the view and replaceable for isolated UI validation.
+    internal Func<IDataObject?> ClipboardReader { get; set; } = Clipboard.GetDataObject;
+    internal Action<IDataObject> ClipboardWriter { get; set; } = data => Clipboard.SetDataObject(data, true);
     public event Action<bool>? DialogStateChanged;
     public LanPanel()
     {
         InitializeComponent();
+        CommandManager.AddPreviewCanExecuteHandler(this, OnClipboardCanExecute);
+        CommandManager.AddPreviewExecutedHandler(this, OnClipboardExecuted);
         IsVisibleChanged += (_, _) => UpdateReadVisibility();
     }
 
@@ -86,6 +98,13 @@ public partial class LanPanel : UserControl
     private void OnTransferScroll(object sender, ScrollChangedEventArgs e) => UpdateReadVisibility();
 
     private async void OnRefresh(object sender, RoutedEventArgs e) => await RunAsync(() => _controller!.RefreshAsync());
+    private async void OnToggleService(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || sender is not Button button) return;
+        button.IsEnabled = false;
+        try { await RunAsync(() => _controller.SetEnabledAsync(!_controller.Preferences.Enabled)); }
+        finally { button.IsEnabled = true; }
+    }
     private void OnChatTab(object sender, RoutedEventArgs e) { if (_controller is not null) _controller.ShowTasks = false; UpdateReadVisibility(); }
     private void OnTasksTab(object sender, RoutedEventArgs e) { if (_controller is not null) _controller.ShowTasks = true; UpdateReadVisibility(); }
 
@@ -118,7 +137,7 @@ public partial class LanPanel : UserControl
         };
         var hint = new TextBlock
         {
-            Text = "默认关闭，开启后立即连接并发现第三方客户端，关闭立即停止第三方收发。修改端口在下次启动 TYsearch 后生效。内网通使用原生协议和连续三个端口（默认9011–9013）；飞秋/飞鸽使用IPMSG（默认2425）。第三方目前支持短消息和普通文件，目录及免确认主动发送暂不开放。",
+            Text = "默认关闭，开启后立即连接并发现第三方客户端，关闭立即停止第三方收发。修改端口在下次启动 TYPouch 后生效。内网通使用原生协议和连续三个端口（默认9011–9013）；飞秋/飞鸽使用IPMSG（默认2425）。第三方目前支持短消息和普通文件，目录及免确认主动发送暂不开放。",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 11
         };
@@ -134,10 +153,10 @@ public partial class LanPanel : UserControl
         ports.ColumnDefinitions.Add(new ColumnDefinition());
         ports.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         ports.ColumnDefinitions.Add(new ColumnDefinition());
-        var nativePort = new TextBox { Text = _controller.Preferences.NativePort.ToString(), ToolTip = "TYsearch 自有协议" };
+        var nativePort = new TextBox { Text = _controller.Preferences.NativePort.ToString(), ToolTip = "TYPouch 自有协议" };
         var neiwangtongPort = new TextBox { Text = _controller.Preferences.NeiwangtongPort.ToString(), ToolTip = "内网通起始端口（1024–65533），还使用后续两个端口" };
         var ipmsgPort = new TextBox { Text = _controller.Preferences.IpmsgPort.ToString(), ToolTip = "飞秋 / 飞鸽" };
-        AddPortEditor(ports, 0, "TYsearch 端口", nativePort);
+        AddPortEditor(ports, 0, "TYPouch 端口", nativePort);
         AddPortEditor(ports, 2, "内网通端口", neiwangtongPort);
         AddPortEditor(ports, 4, "飞秋 / 飞鸽端口", ipmsgPort);
         actions.Children.Add(LanDialogs.Button("取消", window.Close));
@@ -203,7 +222,7 @@ public partial class LanPanel : UserControl
         actions.Children.Add(LanDialogs.Button("移除", () => { if (list.SelectedItem is string subnet) { _controller.Preferences.ExtraSubnets.Remove(subnet); _controller.SavePreferences(); RefreshList(); } }));
         actions.Children.Add(LanDialogs.Button("完成并刷新", window.Close)); bottom.Children.Add(actions);
         DockPanel.SetDock(bottom, Dock.Bottom); root.Children.Add(bottom);
-        var head = new TextBlock { Text = "本机活动网卡所在网段自动发现；这里添加额外可达网段。\n仅能发现已开启局域网接收的 TYsearch，不自动修改防火墙。", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+        var head = new TextBlock { Text = "本机活动网卡所在网段自动发现；这里添加额外可达网段。\n仅能发现已开启局域网接收的 TYPouch，不自动修改防火墙。", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(head, Dock.Top); root.Children.Add(head); root.Children.Add(list); window.Content = root; window.ShowDialog();
         _ = RunAsync(() => _controller.RefreshAsync());
     });
@@ -247,17 +266,169 @@ public partial class LanPanel : UserControl
     });
     private void StartFiles(IEnumerable<string> paths, LanPeer? target)
     {
-        if (target is null) { ShowError("请先选择一个在线客户端。"); return; }
+        if (target is null) { ShowError("请先选择一个客户端，离线文件将留在本机排队。"); return; }
         _ = RunAsync(() => _controller!.SendFilesAsync(paths, false, target));
     }
-    private void OnDragOver(object sender, DragEventArgs e) { e.Effects = _controller?.CanSend == true && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; }
-    private void OnDrop(object sender, DragEventArgs e) { if (e.Data.GetData(DataFormats.FileDrop) is string[] paths) StartFiles(paths, _controller?.Selected?.Peer); e.Handled = true; }
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        var entering = e.RoutedEvent == DragDrop.PreviewDragEnterEvent;
+        var recordArrival = entering && DiagnosticLog is not null && DragLogDue(ref _lastDragEnterLog);
+        bool? nativeFiles = null;
+        try
+        {
+            nativeFiles = HasClipboardFiles(e.Data);
+            if (recordArrival) RecordDragArrival(AppLogEvent.LanDragEnter, e, nativeFiles, 1);
+            if (!nativeFiles.Value) return;
+            e.Handled = true;
+            e.Effects = _controller?.CanSendFiles == true && e.AllowedEffects.HasFlag(DragDropEffects.Copy)
+                ? DragDropEffects.Copy : DragDropEffects.None;
+            if (_controller?.CanSendFiles != true) SetClipboardNotice("拖入前请先选择一个客户端；对方离线时文件在本机排队。");
+        }
+        catch (Exception error) when (ClipboardFailure(error))
+        {
+            if (recordArrival && nativeFiles is null) RecordDragArrival(AppLogEvent.LanDragEnter, e, null, 1);
+            if (entering ? recordArrival : DragLogDue(ref _lastDragOverErrorLog)) RecordDragError(error, entering ? 1 : 2);
+            e.Effects = DragDropEffects.None; e.Handled = true; ClipboardError(error);
+        }
+    }
+    private void OnDrop(object sender, DragEventArgs e)
+    {
+        bool? nativeFiles = null;
+        try
+        {
+            nativeFiles = HasClipboardFiles(e.Data);
+            RecordDragArrival(AppLogEvent.LanDragDrop, e, nativeFiles, 3);
+            if (!nativeFiles.Value) return;
+            // Handle the tunnel event before an editor consumes the shell file drop.
+            e.Handled = true;
+            e.Effects = DragDropEffects.None;
+            if (!e.AllowedEffects.HasFlag(DragDropEffects.Copy)) return;
+            PasteFiles(e.Data);
+            e.Effects = DragDropEffects.Copy;
+        }
+        catch (Exception error) when (ClipboardFailure(error))
+        {
+            if (nativeFiles is null) RecordDragArrival(AppLogEvent.LanDragDrop, e, null, 3);
+            RecordDragError(error, 3);
+            e.Effects = DragDropEffects.None; e.Handled = true; ClipboardError(error);
+        }
+    }
+
+    private static bool DragLogDue(ref long? last)
+    {
+        var now = Stopwatch.GetTimestamp();
+        if (last is { } before && Stopwatch.GetElapsedTime(before, now).TotalSeconds < 1) return false;
+        last = now;
+        return true;
+    }
+
+    private void RecordDragArrival(AppLogEvent eventId, DragEventArgs e, bool? nativeFiles, int stage)
+    {
+        if (DiagnosticLog is not { } log) return;
+        bool? autoFiles = null;
+        // The converted probe is diagnostic only; it never changes the native FileDrop decision.
+        if (nativeFiles.HasValue)
+            try { autoFiles = e.Data.GetDataPresent(DataFormats.FileDrop, true); }
+            catch (Exception error) when (ClipboardFailure(error)) { RecordDragError(error, stage); }
+        // Preserve AllowedEffects, including Scroll; bits 8..12 are fixed state/probe flags.
+        var detail = (int)e.AllowedEffects | (_controller?.CanSendFiles == true ? 0x100 : 0)
+            | (nativeFiles == true ? 0x200 : 0) | (autoFiles == true ? 0x400 : 0)
+            | (nativeFiles.HasValue ? 0x800 : 0) | (autoFiles.HasValue ? 0x1000 : 0);
+        log.TryWrite(eventId, detailCode: detail);
+    }
+
+    private void RecordDragError(Exception error, int stage) =>
+        DiagnosticLog?.TryWrite(AppLogEvent.LanDragError, AppLogLevel.Warning, errorCode: error.HResult, detailCode: stage);
     private async void OnSend(object sender, RoutedEventArgs e) => await SendAsync();
     private async void OnMessageKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsFileDropList())
-        { e.Handled = true; StartFiles(Clipboard.GetFileDropList().Cast<string>().ToArray(), _controller?.Selected?.Peer); return; }
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None && !e.IsRepeat) { e.Handled = true; await SendAsync(); }
+    }
+    private static bool HasClipboardFiles(IDataObject? data) => data?.GetDataPresent(DataFormats.FileDrop, false) == true;
+    private void OnClipboardCanExecute(object sender, CanExecuteRoutedEventArgs e)
+    { if (e.Command == ApplicationCommands.Paste) OnCanPasteFiles(sender, e); }
+    private void OnClipboardExecuted(object sender, ExecutedRoutedEventArgs e)
+    {
+        if (e.Command == ApplicationCommands.Paste) OnPasteFiles(sender, e);
+        else if (e.Command == ApplicationCommands.Copy) OnCopyMessage(sender, e);
+    }
+    private static bool ClipboardFailure(Exception error) => error is ExternalException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException or SecurityException;
+    // Files may enter the local outbox while text messages still require a live peer.
+    private void OnCanPasteFiles(object sender, CanExecuteRoutedEventArgs e)
+    {
+        try
+        {
+            if (!HasClipboardFiles(ClipboardReader())) return;
+            e.CanExecute = _controller?.CanSendFiles == true;
+            e.Handled = true;
+        }
+        catch (Exception error) when (ClipboardFailure(error)) { e.CanExecute = false; e.Handled = true; }
+    }
+    private void OnPasteFiles(object sender, ExecutedRoutedEventArgs e)
+    {
+        try
+        {
+            var data = ClipboardReader();
+            if (!HasClipboardFiles(data)) return;
+            e.Handled = true;
+            PasteFiles(data!);
+        }
+        catch (Exception error) when (ClipboardFailure(error)) { e.Handled = true; ClipboardError(error); }
+    }
+    private void PasteFiles(IDataObject data)
+    {
+        if (_controller?.CanSendFiles != true || _controller.Selected is not { } selected)
+            throw new InvalidOperationException("请先选择一个客户端，离线文件将留在本机排队。");
+        if (data.GetData(DataFormats.FileDrop, false) is not string[] paths || paths.Length == 0)
+            throw new InvalidOperationException("剪贴板文件列表为空，请重新复制。");
+        var roots = paths.Select(FileActionService.ExistingPath).Distinct(StringComparer.OrdinalIgnoreCase).Take(65).ToArray();
+        if (roots.Length > 64) throw new InvalidOperationException("一次最多发送64个根文件或文件夹。");
+        if (selected.Peer.Protocol != LanProtocol.Native && roots.Any(Directory.Exists))
+            throw new InvalidOperationException("文件夹传输需对方使用 TYPouch；第三方客户端仅支持普通文件。");
+        // Clipboard cut data is deliberately sent as a copy; source items are never removed.
+        StartFiles(roots, selected.Peer);
+        SetClipboardNotice($"正在处理 {roots.Length} 项文件/文件夹，请查看传输列表状态。");
+    }
+    private void OnCopyMessage(object sender, ExecutedRoutedEventArgs e)
+    {
+        if (e.OriginalSource is not TextBox { IsReadOnly: true, SelectionLength: > 0, DataContext: LanRecord } text) return;
+        e.Handled = true;
+        try { var data = new DataObject(); data.SetText(text.SelectedText); ClipboardWriter(data); }
+        catch (Exception error) when (ClipboardFailure(error)) { ClipboardError(error); }
+    }
+    private void OnCopyReceivedFile(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is not LanRecord { CanOpen: true, SavedPath: { } path }) return;
+        try
+        {
+            var data = new DataObject(); data.SetFileDropList(new StringCollection { FileActionService.ExistingPath(path) });
+            using var effect = new MemoryStream(new byte[] { 1, 0, 0, 0 }, false);
+            data.SetData("Preferred DropEffect", effect);
+            ClipboardWriter(data);
+            SetClipboardNotice("已复制文件/文件夹，可在资源管理器中粘贴。");
+        }
+        catch (Exception error) when (ClipboardFailure(error)) { ClipboardError(error); }
+    }
+    private void ClipboardError(Exception error) => SetClipboardNotice(error switch
+    {
+        // Only CLIPBRD_E_CANT_OPEN identifies a busy clipboard; other OLE failures have different causes.
+        ExternalException { HResult: unchecked((int)0x800401D0) } => "剪贴板正被占用，请稍后重试。",
+        ExternalException => "文件拖放或剪贴板操作失败，请重试。",
+        UnauthorizedAccessException => "没有权限读取文件或剪贴板，请检查后重试。",
+        _ => error.Message
+    });
+    private void SetClipboardNotice(string text) { ClipboardNotice.Text = text; ClipboardNotice.Visibility = Visibility.Visible; }
+    private void OnShowNewFiles(object sender, RoutedEventArgs e)
+    {
+        var record = _controller?.Records.FirstOrDefault(r => !r.Outgoing && r.IsFile && !r.FileNoticeSeen);
+        if (record is null) return;
+        if (Window.GetWindow(this) is SearchWindow window) window.ShowLanConversation(record.PeerId);
+        else _controller!.SelectConversationPeer(record.PeerId);
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+        {
+            if (record.Active) TransferList.ScrollIntoView(record); else ConversationList.ScrollIntoView(record);
+            UpdateReadVisibility();
+        });
     }
     private async Task SendAsync()
     {
@@ -358,7 +529,7 @@ public partial class LanPanel : UserControl
     private void ModalError(string text, Window? owner)
     {
         DialogStateChanged?.Invoke(true);
-        try { MessageBox.Show(owner, text, "TYsearch · 局域网", MessageBoxButton.OK, MessageBoxImage.Information); }
+        try { MessageBox.Show(owner, text, "TYPouch · 局域网", MessageBoxButton.OK, MessageBoxImage.Information); }
         finally { DialogStateChanged?.Invoke(false); }
     }
 }

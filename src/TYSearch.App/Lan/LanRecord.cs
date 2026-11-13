@@ -52,9 +52,11 @@ public sealed class LanRecord : LanObservable
     public string? SourcePath { get; set; }
     public string? FailureReason { get; set; }
     [JsonIgnore] public bool PendingReceive { get; set; }
+    [JsonIgnore] public bool LocalQueuePending { get; set; }
     [JsonIgnore] public TransferOffer? Offer { get; set; }
     [JsonIgnore] public bool CanReceive => IsFile && !Outgoing && PendingReceive && State == "Waiting";
-    [JsonIgnore] public bool CanCancel => Active && !CanReceive;
+    [JsonIgnore] public bool CanCancel => (Active && !CanReceive) || (LocalQueuePending && State == "Unknown");
+    [JsonIgnore] public string CancelLabel => LocalQueuePending && State == "Unknown" ? "移出队列" : "取消";
     [JsonIgnore] public bool CanActivate => IsFile && Outgoing && State == "Waiting" && !Forced && Protocol == LanProtocol.Native;
     [JsonIgnore] public bool CanRetry => IsFile && Outgoing && !Active && SourcePath is { Length: > 0 };
     [JsonIgnore] public bool CanOpen => IsFile && !Outgoing && State == "Completed" && SavedPath is { Length: > 0 };
@@ -62,9 +64,11 @@ public sealed class LanRecord : LanObservable
     [JsonIgnore] public string Heading => $"{(Outgoing ? "我 → " + PeerName : PeerName + " → 我")}  ·  {TimestampUtc.ToLocalTime():MM-dd HH:mm:ss}";
     [JsonIgnore] public string Content => IsFile ? FileName : Text;
     [JsonIgnore] public double Percent => TotalBytes <= 0 ? (State == "Completed" ? 100 : 0) : Math.Min(100, Bytes * 100d / TotalBytes);
-    [JsonIgnore] public bool Active => State is "Queued" or "Sending" or "Waiting" or "Accepted" or "Transferring" or "Verifying" or "AwaitingReceipt";
+    [JsonIgnore] public bool Active => State is "Preparing" or "OfflineQueued" or "Queued" or "Sending" or "Waiting" or "Accepted" or "Transferring" or "Verifying" or "AwaitingReceipt";
     [JsonIgnore] public string StatusText => State switch
     {
+        "Preparing" => "正在准备本机文件队列", "OfflineQueued" => "已在本机排队 · 等待目标上线及服务开启",
+        "QueueRemoved" => "已移出本机队列 · 对方接收结果未确认",
         "Queued" => "等待发送名额", "Sending" => "发送中", "Delivered" => "已送达 · 未读", "PeerAcknowledged" => "对方程序已确认 · 已读待回执", "Read" => "已读", "Waiting" => Outgoing ? "等待对方接收" : "等待保存",
         "Accepted" => "对方已接受", "Transferring" => Outgoing ? "发送中" : "接收中", "Verifying" => "校验中",
         "PeerReceipt" => "对方已返回阅读回执", "AwaitingReceipt" => "数据已发送 · 等待对方接收回执",

@@ -67,7 +67,7 @@ public sealed class LanReceiveWindow : Window
     public LanReceiveWindow(Window? owner, TransferOffer offer, string directory)
     {
         _offer = offer; _directory = directory;
-        Title = "TYsearch · 收到文件"; Width = 500; Height = 320; MinWidth = 400; MinHeight = 260;
+        Title = "TYPouch · 收到文件"; Width = 500; Height = 320; MinWidth = 400; MinHeight = 260;
         WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
         ShowInTaskbar = false; if (owner is not null) Owner = owner;
         SetResourceReference(BackgroundProperty, "WindowBackgroundBrush"); SetResourceReference(ForegroundProperty, "ResultTitleBrush"); SetResourceReference(FontFamilyProperty, "UiFontFamily");

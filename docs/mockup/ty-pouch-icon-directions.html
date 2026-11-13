@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; connect-src 'none'">
+<title>TYPouch 图标方向比较</title>
+<style>
+  *{box-sizing:border-box}body{margin:0;background:#eef1f0;color:#263436;font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+  .board{width:1200px;min-height:760px;margin:auto;padding:40px 42px 28px;background:#f8faf9}
+  header{display:flex;align-items:end;gap:20px;padding-bottom:21px;border-bottom:1px solid #d8e0de}
+  h1{margin:0;font-size:26px;font-weight:650}header p{margin:4px 0 0;color:#687878}
+  .tag{margin-left:auto;color:#526863;border:1px solid #cad8d4;border-radius:4px;padding:5px 9px;font-size:12px}
+  .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:26px}
+  .item{min-width:0;border:1px solid #dce5e2;border-radius:8px;background:#fff;padding:20px 17px 19px}
+  .hero{height:178px;display:grid;place-items:center;background:#f3f6f5;border-radius:5px}
+  .hero svg{width:154px;height:154px;display:block}
+  .number{color:#aa7b37;font-size:12px;font-weight:700;margin-top:17px}
+  h2{font-size:17px;margin:2px 0 5px}p{margin:0;color:#687878;font-size:12px}
+  .details{height:62px}
+  .sizes{display:flex;align-items:center;gap:12px;padding-top:14px;margin-top:14px;border-top:1px solid #e3e9e7}
+  .sizes span{display:flex;align-items:center;gap:5px;color:#788787;font-size:11px}
+  .sizes svg{display:block}.glow{filter:drop-shadow(0 0 7px #ffc763) drop-shadow(0 0 13px #ffd783)}
+  .strips{display:flex;align-items:center;gap:10px;margin-top:18px;padding-top:18px;border-top:1px solid #d8e0de}
+  .strip{height:42px;display:flex;align-items:center;gap:12px;border-radius:5px;padding:0 13px}
+  .strip.light{background:#e8eceb}.strip.dark{background:#2a3536}
+  .strip svg{width:24px;height:24px}.strip small{font-size:11px;color:#6c7979}.strip.dark small{color:#bbc7c5}
+  .bottom{margin-left:auto;font-size:12px;color:#647574;max-width:340px}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+<defs>
+  <linearGradient id="ga" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#FFE3A0"/><stop offset="1" stop-color="#DA9A41"/></linearGradient>
+  <linearGradient id="gb" x1="0" y1="0" x2="0.8" y2="1"><stop stop-color="#FFE9AC"/><stop offset="1" stop-color="#DC9F4E"/></linearGradient>
+  <linearGradient id="gc" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#F7D789"/><stop offset="1" stop-color="#BD8137"/></linearGradient>
+  <linearGradient id="gd" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#FFE4A4"/><stop offset="1" stop-color="#D8913E"/></linearGradient>
+  <symbol id="a" viewBox="0 0 64 64">
+    <rect x="3" y="3" width="58" height="58" rx="16" fill="#254640"/>
+    <path d="M35 24 45 10 49 17 39 28Z" fill="#FFF6DE"/>
+    <path d="M46 7v4m4 0-4 3" stroke="#F7CA6E" stroke-width="2.5" stroke-linecap="round"/>
+    <g transform="rotate(-9 31 39)">
+      <path d="M25 26c-2 4-9 9-9 17 0 9 7 14 17 14 11 0 18-7 16-16-1-6-8-11-11-15Z" fill="url(#ga)"/>
+      <path d="M24 24c2-5 6-8 11-8 4 0 7 2 9 6l-5 6-15 1Z" fill="#F9CE75"/>
+      <path d="M22 29c7-4 16-5 23-1" fill="none" stroke="#865629" stroke-width="3.5" stroke-linecap="round"/>
+      <path d="M25 43c1 4 4 6 9 6" fill="none" stroke="#FFF0C3" stroke-opacity=".8" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </symbol>
+  <symbol id="b" viewBox="0 0 64 64">
+    <rect x="3" y="3" width="58" height="58" rx="16" fill="#384047"/>
+    <path d="M28 23c-4-4-9-4-10 0-1 4 5 6 10 3m8-3c4-5 10-5 11-1 1 4-5 7-11 4" fill="none" stroke="#F6D484" stroke-width="3" stroke-linecap="round"/>
+    <path d="M34 26c-2 5-9 8-12 16-4 10 2 16 12 16 10 0 17-7 15-16-2-8-10-12-12-16Z" fill="url(#gb)"/>
+    <path d="M25 25c4-3 10-4 15 0" fill="none" stroke="#9E652E" stroke-width="4" stroke-linecap="round"/>
+    <path d="M36 26c6 3 12 4 17-1" fill="none" stroke="#F6D484" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M54 22v3m-3-1h6" stroke="#FFF4D2" stroke-width="2" stroke-linecap="round"/>
+    <path d="M30 42c2 3 4 4 7 3" fill="none" stroke="#FFF3D3" stroke-width="2.5" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="c" viewBox="0 0 64 64">
+    <rect x="3" y="3" width="58" height="58" rx="16" fill="#323B36"/>
+    <path d="M22 20c4-4 15-5 19-1l-3 7c8 7 12 16 9 23-3 7-12 10-22 7-8-2-12-9-9-17 2-6 7-10 11-14Z" fill="url(#gc)"/>
+    <path d="M23 22c5-3 11-4 17-2" fill="none" stroke="#8C5A2A" stroke-width="3.4" stroke-linecap="round"/>
+    <path d="M27 27c-2 8-3 17 0 24m10-24c5 6 8 16 6 23" fill="none" stroke="#FFE8AF" stroke-opacity=".72" stroke-width="1.7" stroke-linecap="round"/>
+    <path d="M30 32c3-2 7-1 9 2-3 2-6 4-8 8-2-4-4-6-7-8 2-2 4-2 6-2Z" fill="#FFF7E5"/>
+    <path d="M21 18 17 12m7 5 1-7" stroke="#F8D484" stroke-width="2" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="d" viewBox="0 0 64 64">
+    <rect x="3" y="3" width="58" height="58" rx="16" fill="#254249"/>
+    <path d="M29 31 31 13 44 15 42 31Z" fill="#F8F2DF"/>
+    <path d="m31 13 6 7 7-5" fill="none" stroke="#C7B88E" stroke-width="1.7"/>
+    <path d="M39 10v4m-3-2h6" stroke="#F8CC70" stroke-width="2" stroke-linecap="round"/>
+    <path d="M20 29c-4 6-7 11-5 18 2 8 10 11 20 9 10-2 16-10 13-18-2-5-8-8-11-12Z" fill="url(#gd)"/>
+    <path d="M20 27c5-2 12-3 18-1" fill="none" stroke="#8C5926" stroke-width="4" stroke-linecap="round"/>
+    <path d="M21 40c4 4 8 6 12 6" fill="none" stroke="#FFF2CC" stroke-width="2.3" stroke-linecap="round"/>
+    <path d="m43 33 5-4m-3 7 6-1" stroke="#FFD581" stroke-width="2" stroke-linecap="round"/>
+  </symbol>
+</defs>
+</svg>
+<div class="board">
+  <header><div><h1>TYPouch · 图标方向</h1><p>四种不同的锦囊性格，先比较造型和小尺寸辨识度</p></div><div class="tag">图标探索稿 · 2026.11.13</div></header>
+  <div class="grid">
+    <article class="item"><div class="hero"><svg viewBox="0 0 64 64"><use href="#a"/></svg></div><div class="number">01 / 光从袋口跑出来</div><h2>拾光</h2><p class="details">轻微倾斜的锦囊，像刚取出一个点子。开口和光片形成向上的动势。</p><div class="sizes"><span><svg width="32" height="32" viewBox="0 0 64 64"><use href="#a"/></svg>32px</span><span><svg width="16" height="16" viewBox="0 0 64 64"><use href="#a"/></svg>16px</span><span><svg class="glow" width="32" height="32" viewBox="0 0 64 64"><use href="#a"/></svg>提醒</span></div></article>
+    <article class="item"><div class="hero"><svg viewBox="0 0 64 64"><use href="#b"/></svg></div><div class="number">02 / 一根会说话的绳结</div><h2>灵结</h2><p class="details">抽绳像从锦囊里伸出的小尾巴。整体更亲和，有轻微的俏皮感。</p><div class="sizes"><span><svg width="32" height="32" viewBox="0 0 64 64"><use href="#b"/></svg>32px</span><span><svg width="16" height="16" viewBox="0 0 64 64"><use href="#b"/></svg>16px</span><span><svg class="glow" width="32" height="32" viewBox="0 0 64 64"><use href="#b"/></svg>提醒</span></div></article>
+    <article class="item"><div class="hero"><svg viewBox="0 0 64 64"><use href="#c"/></svg></div><div class="number">03 / 有纹理的随身信物</div><h2>绣纹</h2><p class="details">保留锦囊织物的褶线与绣章。克制、精致，更接近长久使用的品牌符号。</p><div class="sizes"><span><svg width="32" height="32" viewBox="0 0 64 64"><use href="#c"/></svg>32px</span><span><svg width="16" height="16" viewBox="0 0 64 64"><use href="#c"/></svg>16px</span><span><svg class="glow" width="32" height="32" viewBox="0 0 64 64"><use href="#c"/></svg>提醒</span></div></article>
+    <article class="item"><div class="hero"><svg viewBox="0 0 64 64"><use href="#d"/></svg></div><div class="number">04 / 妙计随手可取</div><h2>出签</h2><p class="details">一张折起的小签从锦囊露出。最直接表达“打开就有办法”，动作感更强。</p><div class="sizes"><span><svg width="32" height="32" viewBox="0 0 64 64"><use href="#d"/></svg>32px</span><span><svg width="16" height="16" viewBox="0 0 64 64"><use href="#d"/></svg>16px</span><span><svg class="glow" width="32" height="32" viewBox="0 0 64 64"><use href="#d"/></svg>提醒</span></div></article>
+  </div>
+  <div class="strips"><div class="strip light"><small>浅色任务栏</small><svg viewBox="0 0 64 64"><use href="#a"/></svg><svg viewBox="0 0 64 64"><use href="#b"/></svg><svg viewBox="0 0 64 64"><use href="#c"/></svg><svg viewBox="0 0 64 64"><use href="#d"/></svg></div><div class="strip dark"><small>深色任务栏</small><svg viewBox="0 0 64 64"><use href="#a"/></svg><svg viewBox="0 0 64 64"><use href="#b"/></svg><svg viewBox="0 0 64 64"><use href="#c"/></svg><svg viewBox="0 0 64 64"><use href="#d"/></svg></div><p class="bottom">新消息或新文件时，锦囊本体可在常态与发光态之间闪动，角标继续区分类型。</p></div>
+</div>
+</body>
+</html>

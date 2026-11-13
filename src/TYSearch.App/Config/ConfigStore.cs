@@ -31,8 +31,15 @@ public sealed class ConfigStore
                 Save(defaults);
                 return defaults;
             }
-            var config = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(ConfigPath), JsonOptions)
+            var json = File.ReadAllText(ConfigPath);
+            var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions)
                 ?? throw new JsonException("Configuration root must be an object.");
+            // Existing capture users retain manual capture and their separate hotkey choice.
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.TryGetProperty("screenshot", out var screenshot)
+                && screenshot.ValueKind == JsonValueKind.Object
+                && !screenshot.TryGetProperty("featureEnabled", out _))
+                config.Screenshot.FeatureEnabled = true;
             UsedDefaults = Normalize(config);
             return config;
         }
@@ -63,6 +70,8 @@ public sealed class ConfigStore
     {
         config.Hotkey ??= new(); config.Hotkey.Summon ??= new();
         config.Hotkey.SearchToggle ??= new();
+        config.Screenshot ??= new();
+        if (config.Screenshot.OcrEngine is not ("rapid" or "wx")) config.Screenshot.OcrEngine = "rapid";
         config.Window ??= new(); config.Behavior ??= new(); config.Appearance ??= new();
         config.Commands ??= new(); config.Commands.UserCommands ??= new(); config.Commands.ConfirmDangerous ??= new();
         config.Translation ??= new(); config.Translation.SelectionModifiers ??= new() { "Ctrl", "Shift" };

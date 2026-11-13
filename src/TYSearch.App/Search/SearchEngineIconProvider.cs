@@ -43,7 +43,7 @@ internal static class SearchEngineIconProvider
 
     private static ImageSource LoadResource(string id)
     {
-        var bitmap = new BitmapImage(new Uri($"pack://application:,,,/TYSearch;component/Assets/SearchEngines/{id}.ico"));
+        var bitmap = new BitmapImage(new Uri($"pack://application:,,,/TYPouch;component/Assets/SearchEngines/{id}.ico"));
         bitmap.Freeze(); return bitmap;
     }
 

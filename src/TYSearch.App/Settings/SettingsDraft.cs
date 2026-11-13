@@ -27,6 +27,7 @@ internal sealed class SettingsDraft
         Config.Web ??= new();
         Config.Commands ??= new();
         Config.Translation ??= new();
+        Config.Screenshot ??= new();
         WebEngineMapper.SeedDefaultsIfMissing(Config.Web);
         Config.Commands.UserCommands ??= new();
         Engines = new(Config.Web.Engines);
@@ -76,6 +77,7 @@ internal sealed class SettingsDraft
     {
         if (Config.Hotkey.Summon.MaxIntervalMs is < 250 or > 600) return "常规：双击 Ctrl 间隔须为 250–600 毫秒。";
         if (Config.Hotkey.SearchToggle.Validate(Config.Translation) is { } shortcutError) return shortcutError;
+        if (Config.Screenshot.Validate(Config.Hotkey.SearchToggle, Config.Translation) is { } screenshotError) return screenshotError;
         if (!double.IsFinite(Config.Window.Opacity) || Config.Window.Opacity is < .5 or > 1) return "常规：透明度须为 50%–100%。";
         if (!double.IsFinite(Config.Window.TopPercent) || Config.Window.TopPercent is < 0 or > .9) return "常规：窗口顶部位置须为 0%–90%。";
         if (!double.IsFinite(Config.Window.Width) || !double.IsFinite(Config.Window.Height) || Config.Window.Width < 400 || Config.Window.Height < 240)

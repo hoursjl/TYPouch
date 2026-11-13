@@ -1,18 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 48 48" role="img" aria-label="TYPouch drawstring pouch mark">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0A84FF"/>
-      <stop offset="1" stop-color="#5E5CE6"/>
-    </linearGradient>
-    <linearGradient id="h" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.15"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F8DA94"/>
+      <stop offset="1" stop-color="#D9A148"/>
     </linearGradient>
   </defs>
-  <rect x="0" y="0" width="256" height="256" rx="58" fill="url(#g)"/>
-  <rect x="0" y="0" width="256" height="256" rx="58" fill="url(#h)"/>
-  <g fill="none" stroke="#F5FFFFFF" stroke-width="20" stroke-linecap="round">
-    <circle cx="112" cy="108" r="52"/>
-    <line x1="149" y1="145" x2="196" y2="192"/>
-  </g>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#263C3D"/>
+  <path d="M19 21 C18 25 13 29 13 34 C13 40 18 43 24 43 C30 43 35 40 35 34 C35 29 30 25 29 21Z" fill="url(#gold)"/>
+  <path d="M19 17 C20 14 22 13 24 13 C26 13 28 14 29 17 L27 20 H21Z" fill="#F5CF7C"/>
+  <path d="M19 22 H29" fill="none" stroke="#8F602B" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M24 28 27 32 24 36 21 32Z" fill="#FFF3D5"/>
 </svg>

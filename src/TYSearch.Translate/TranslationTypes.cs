@@ -4,6 +4,8 @@ public enum TranslationChannel { OfflineModel, None }
 
 public enum Language { Unknown, English, Chinese }
 
+public enum TranslationWorkerError { Unknown, Memory, Dependency, Access, Processing, Encoding, Request, File, NativeCrash, InstructionSet, Architecture }
+
 public sealed record TranslationRequest
 {
     public required string Text { get; init; }
@@ -20,4 +22,6 @@ public sealed record TranslationResult
     public TranslationChannel Channel { get; init; }
     public long ElapsedMs { get; init; }
     public string? Error { get; init; }
+    public int? WorkerExitCode { get; init; }
+    public TranslationWorkerError? WorkerError { get; init; }
 }

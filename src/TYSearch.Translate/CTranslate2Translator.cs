@@ -51,12 +51,25 @@ public sealed class CTranslate2Translator : ITranslator
             if (!process.Start()) return Failed(request, "无法启动本地翻译引擎。");
             var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
             var errors = process.StandardError.ReadToEndAsync(timeout.Token);
-            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { text = request.Text }).AsMemory(), timeout.Token).ConfigureAwait(false);
-            process.StandardInput.Close();
+            try
+            {
+                await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { text = request.Text }).AsMemory(), timeout.Token).ConfigureAwait(false);
+                process.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // A worker may exit before reading stdin; retain its actual failure instead of the broken pipe.
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                if (process.ExitCode == 0) throw;
+            }
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             var json = await output.ConfigureAwait(false);
-            await errors.ConfigureAwait(false);
-            if (process.ExitCode != 0) return Failed(request, "本地翻译引擎运行失败，请检查模型包和运行库。");
+            var diagnostic = await errors.ConfigureAwait(false);
+            if (process.ExitCode != 0)
+            {
+                var kind = NativeFailureKind(process.ExitCode) ?? WorkerFailureKind(diagnostic);
+                return Failed(request, $"本地翻译引擎运行失败（退出码 0x{process.ExitCode:X8}；{WorkerFailureReason(kind)}）。请记录代码以便排查。", process.ExitCode, kind);
+            }
             using var document = JsonDocument.Parse(json);
             var text = document.RootElement.GetProperty("text").GetString();
             if (string.IsNullOrWhiteSpace(text)) return Failed(request, "本地模型未返回译文。");
@@ -77,8 +90,59 @@ public sealed class CTranslate2Translator : ITranslator
             catch (System.ComponentModel.Win32Exception) { }
         }
     }
-    private TranslationResult Failed(TranslationRequest request, string error) => new()
+    // Native failures can terminate Python before it emits a structured exception.
+    private static TranslationWorkerError? NativeFailureKind(int code) => unchecked((uint)code) switch
     {
-        Ok = false, Error = error, Channel = Channel, DetectedSource = request.Source, Target = request.Target
+        0xC0000005 => TranslationWorkerError.NativeCrash,
+        0xC000001D => TranslationWorkerError.InstructionSet,
+        0xC0000135 or 0xC0000139 or 0xC0000142 => TranslationWorkerError.Dependency,
+        0xC000007B or 0xC000012F => TranslationWorkerError.Architecture,
+        _ => null
+    };
+
+    private static TranslationWorkerError WorkerFailureKind(string diagnostic)
+    {
+        // Only a fixed category may leave stderr; source text and paths are never displayed.
+        var last = diagnostic.TrimEnd().Split('\n').LastOrDefault()?.Trim();
+        if (last is null || last.Length > 256) return TranslationWorkerError.Unknown;
+        try
+        {
+            using var document = JsonDocument.Parse(last);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.String)
+                return TranslationWorkerError.Unknown;
+            return error.GetString() switch
+            {
+                "MemoryError" => TranslationWorkerError.Memory,
+                "ImportError" or "ModuleNotFoundError" => TranslationWorkerError.Dependency,
+                "PermissionError" => TranslationWorkerError.Access,
+                "OSError" or "FileNotFoundError" => TranslationWorkerError.File,
+                "ValueError" or "RuntimeError" => TranslationWorkerError.Processing,
+                "UnicodeError" or "UnicodeDecodeError" or "UnicodeEncodeError" => TranslationWorkerError.Encoding,
+                "JSONDecodeError" => TranslationWorkerError.Request,
+                _ => TranslationWorkerError.Unknown
+            };
+        }
+        catch (JsonException) { return TranslationWorkerError.Unknown; }
+    }
+
+    private static string WorkerFailureReason(TranslationWorkerError kind) => kind switch
+    {
+        TranslationWorkerError.Memory => "内存不足",
+        TranslationWorkerError.Dependency => "运行库依赖加载失败",
+        TranslationWorkerError.Access => "运行库访问被拒绝",
+        TranslationWorkerError.File => "本地引擎文件访问失败",
+        TranslationWorkerError.Processing => "引擎内部处理异常",
+        TranslationWorkerError.Encoding => "文本编码处理异常",
+        TranslationWorkerError.Request => "请求处理异常",
+        TranslationWorkerError.NativeCrash => "原生引擎访问异常，请保留代码与日志",
+        TranslationWorkerError.InstructionSet => "当前 CPU 或运行环境不支持引擎使用的指令",
+        TranslationWorkerError.Architecture => "引擎组件架构或二进制格式不匹配，请重新安装对应的 x64 版本",
+        _ => "未返回可识别的错误类别"
+    };
+
+    private TranslationResult Failed(TranslationRequest request, string error, int? exitCode = null, TranslationWorkerError? workerError = null) => new()
+    {
+        Ok = false, Error = error, WorkerExitCode = exitCode, WorkerError = workerError, Channel = Channel, DetectedSource = request.Source, Target = request.Target
     };
 }

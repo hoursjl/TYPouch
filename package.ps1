@@ -11,6 +11,9 @@ param(
     [string]$OutputDirectory,
     [string]$WorkDirectory,
     [string]$ModelDirectory,
+    [string]$OcrDirectory,
+    [ValidateSet('Full', 'Light', 'Both')]
+    [string]$Variant = 'Full',
     [ValidateSet('Unpacked', 'Installer', 'All')]
     [string]$Format = 'All',
     [string]$CompilerPath,
@@ -30,7 +33,7 @@ $project = Join-Path $repoRoot 'src\TYSearch.App\TYSearch.App.csproj'
 $productNotices = Join-Path $repoRoot 'THIRD-PARTY-NOTICES.txt'
 $changeLog = Join-Path $repoRoot 'CHANGELOG.md'
 $userGuide = Join-Path $repoRoot 'USER_GUIDE.md'
-$installerScript = Join-Path $repoRoot 'installer\TYsearch.iss'
+$installerScript = Join-Path $repoRoot 'installer\TYPouch.iss'
 $engineRoot = Join-Path $repoRoot 'vendor\Everything'
 
 function Test-Within([string]$Candidate, [string]$Parent) {
@@ -143,6 +146,33 @@ function Get-ValidatedModelPacks([string]$Directory) {
     }
 }
 
+function Write-ModelFilesInclude([object[]]$Packs, [string]$PayloadRoot, [string]$Destination) {
+    $lines = [Collections.Generic.List[string]]::new()
+    $metadata = [Collections.Generic.List[object]]::new()
+    foreach ($pack in $Packs) {
+        foreach ($entry in $pack.Entries) {
+            $relative = ($pack.Id + '/' + $entry.Relative).Replace('/', '\')
+            $metadata.Add([pscustomobject]@{ Relative=$relative; SHA256=$entry.SHA256; IsMetadata=$false })
+        }
+    }
+    # Metadata is installed only after all payload files, including repairs, have been processed.
+    foreach ($pack in $Packs) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = ([BitConverter]::ToString($sha.ComputeHash($pack.MetadataBytes))).Replace('-', '').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+        $metadata.Add([pscustomobject]@{ Relative=($pack.Id + '\model.json'); SHA256=$digest; IsMetadata=$true })
+    }
+    foreach ($entry in $metadata) {
+        $relative = $entry.Relative
+        $source = Join-Path $PayloadRoot ('data\models\' + $relative)
+        $directory = [IO.Path]::GetDirectoryName($relative)
+        $pascalRelative = $relative.Replace("'", "''")
+        $lines.Add(('Source: "{0}"; DestDir: "{{app}}\data\models\{1}"; Flags: ignoreversion uninsneveruninstall; Check: NeedsModelFile(''{2}'', ''{3}'')' -f
+            $source, $directory.Replace('{', '{{'), $pascalRelative, $entry.SHA256.ToLowerInvariant()))
+    }
+    [IO.File]::WriteAllLines($Destination, $lines, [Text.UTF8Encoding]::new($true))
+}
+
 if ((Test-Within $workRoot $repoRoot) -and -not (Test-Within $workRoot (Join-Path $repoRoot 'third-party-tests-temp'))) {
     throw 'WorkDirectory inside the project must be under third-party-tests-temp.'
 }
@@ -151,7 +181,7 @@ if (-not (Test-Path -LiteralPath $productNotices -PathType Leaf)) { throw 'Missi
 if (-not (Test-Path -LiteralPath $changeLog -PathType Leaf)) { throw 'Missing CHANGELOG.md.' }
 if (-not (Test-Path -LiteralPath $userGuide -PathType Leaf)) { throw 'Missing USER_GUIDE.md.' }
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw '.NET 8 SDK is required.' }
-if ([string]::IsNullOrWhiteSpace($ModelDirectory)) { throw 'ModelDirectory is required: distributions must support offline translation.' }
+if ($Variant -ne 'Light' -and [string]::IsNullOrWhiteSpace($ModelDirectory)) { throw 'ModelDirectory is required for Full distributions.' }
 [xml]$projectXml = [IO.File]::ReadAllText($project)
 $version = [string]$projectXml.Project.PropertyGroup.Version
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'App project Version must be major.minor.patch.' }
@@ -159,7 +189,35 @@ if ([IO.File]::ReadAllText($userGuide) -notmatch ('(?m)^适用版本：\s*' + [r
     throw 'USER_GUIDE.md must be reviewed and updated to the current app version before packaging.'
 }
 
-$modelPacks = @(Get-ValidatedModelPacks $ModelDirectory)
+$modelPacks = @()
+if ($Variant -ne 'Light') { $modelPacks = @(Get-ValidatedModelPacks $ModelDirectory) }
+if ([string]::IsNullOrWhiteSpace($OcrDirectory)) { throw 'OcrDirectory is required for both OCR-enabled variants.' }
+$ocrRoot = [IO.Path]::GetFullPath($OcrDirectory)
+if ($ocrRoot -notmatch '^[a-zA-Z]:\\' -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($ocrRoot)).DriveType -eq [IO.DriveType]::Network) {
+    throw 'OcrDirectory must be local.'
+}
+Assert-PackTree $ocrRoot
+$ocrManifestPath = Get-SafeModelFile $ocrRoot 'ocr-runtime.json'
+if ((Get-Item -LiteralPath $ocrManifestPath).Length -gt 16777216) { throw 'OCR manifest is too large.' }
+$ocrManifestBytes = [IO.File]::ReadAllBytes($ocrManifestPath)
+$ocrMetadata = [Text.Encoding]::UTF8.GetString($ocrManifestBytes) | ConvertFrom-Json
+if ($ocrMetadata.id -cne 'dual-ocr-v1-win-x64' -or $ocrMetadata.files -isnot [Array] -or $ocrMetadata.files.Count -eq 0) { throw 'Invalid OCR manifest.' }
+$ocrPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+Write-Output "STAGE=validate-ocr FILES=$($ocrMetadata.files.Count)"
+foreach ($entry in $ocrMetadata.files) {
+    $source = Get-SafeModelFile $ocrRoot $entry.path
+    if (-not $ocrPaths.Add($source) -or $entry.sha256 -notmatch '\A[0-9a-f]{64}\z' -or
+        (Get-Item -LiteralPath $source).Length -ne $entry.bytes -or
+        (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ine $entry.sha256) { throw "Invalid OCR file: $($entry.path)" }
+}
+foreach ($required in @('python.exe', 'python312._pth', 'site\rapidocr_onnxruntime\models\ch_PP-OCRv4_det_infer.onnx',
+    'python312.dll', 'site\rapidocr_onnxruntime\models\ch_ppocr_mobile_v2.0_cls_infer.onnx',
+    'site\rapidocr_onnxruntime\models\ch_PP-OCRv4_rec_infer.onnx', 'wx\plugin\wxocr.dll', 'wx\host\Weixin.exe', 'wx\host\runtime\mmmojo_64.dll')) {
+    if (-not $ocrPaths.Contains((Get-SafeModelFile $ocrRoot $required))) { throw "Missing OCR component: $required" }
+}
+foreach ($file in Get-ChildItem -LiteralPath $ocrRoot -File -Recurse) {
+    if ($file.FullName -ne $ocrManifestPath -and -not $ocrPaths.Contains($file.FullName)) { throw "Undeclared OCR file: $($file.Name)" }
+}
 Assert-PackTree $engineRoot
 $engineMetadata = Get-Content -LiteralPath (Join-Path $engineRoot 'manifest.json') -Raw | ConvertFrom-Json
 foreach ($name in @('Everything.exe', 'Everything.lng', 'License.txt', 'Everything-Setup.exe')) {
@@ -169,8 +227,6 @@ foreach ($name in @('Everything.exe', 'Everything.lng', 'License.txt', 'Everythi
         throw "Bundled index integrity failed: $name"
     }
 }
-$directoryName = "TYsearch-$version-win-x64-unpacked"
-$installerName = "TYsearch-$version-Setup-win-x64.exe"
 if ($Format -ne 'Unpacked') {
     if ([string]::IsNullOrWhiteSpace($CompilerPath)) {
         $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
@@ -199,7 +255,7 @@ $publishArgs = @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-
     "-p:PathMap=$repoRoot=/_/src")
 & dotnet @publishArgs 2>&1 | Tee-Object -FilePath $publishLog | ForEach-Object { Write-Output $_ }
 if ($LASTEXITCODE -ne 0) { throw "Publish failed ($LASTEXITCODE). Log: $publishLog" }
-foreach ($required in @('TYSearch.exe', 'TYSearch.dll', 'TYSearch.deps.json', 'TYSearch.runtimeconfig.json',
+foreach ($required in @('TYPouch.exe', 'TYPouch.dll', 'TYPouch.deps.json', 'TYPouch.runtimeconfig.json',
         'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'PresentationFramework.dll', 'USER_GUIDE.md', 'CHANGELOG.md')) {
     if (-not (Test-Path -LiteralPath (Join-Path $publish $required) -PathType Leaf)) {
         throw "Self-contained publish is incomplete: $required"
@@ -213,17 +269,33 @@ foreach ($file in Get-ChildItem -LiteralPath $publish -File -Recurse) {
     # Product translation helpers are allowed by exact path, never by script extension.
     $include = $relative -match '^[^\\]+\.dll$' -or
         $relative -match '^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*\\[^\\]+\.resources\.dll$' -or
-        $relative -in @('TYSearch.exe', 'TYSearch.deps.json', 'TYSearch.runtimeconfig.json',
-            'TYSearch.dll.config', 'LICENSE.txt', 'ThirdPartyNotices.txt', 'CHANGELOG.md', 'USER_GUIDE.md',
-            'Runtime\translate_worker.py', 'Runtime\catalog.json')
+        $relative -in @('TYPouch.exe', 'TYPouch.deps.json', 'TYPouch.runtimeconfig.json',
+            'TYPouch.dll.config', 'LICENSE.txt', 'ThirdPartyNotices.txt', 'CHANGELOG.md', 'USER_GUIDE.md',
+            'Runtime\translate_worker.py', 'Runtime\catalog.json', 'Runtime\ocr_worker.ps1',
+            'Runtime\ocr_rapid_worker.py', 'Runtime\ocr_wx_worker.py', 'Runtime\ocr_wx_bridge.py')
     if (-not $include) { continue }
     $destination = Join-Path $payload $relative
     New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($destination)) -Force | Out-Null
     Copy-Item -LiteralPath $file.FullName -Destination $destination
 }
 
+# Keep old shortcuts working with the new apphost and unchanged single-instance identity.
+Copy-Item -LiteralPath (Join-Path $payload 'TYPouch.exe') -Destination (Join-Path $payload 'TYSearch.exe')
+
 # Product notices live at the source root; include this exact file independently of publish content.
 Copy-Item -LiteralPath $productNotices -Destination (Join-Path $payload 'THIRD-PARTY-NOTICES.txt')
+
+# Both OCR backends share one pinned Python runtime; translation remains independent.
+Write-Output "STAGE=copy-ocr FILES=$($ocrMetadata.files.Count)"
+$ocrDestinationRoot = Join-Path $payload 'Runtime\Ocr'
+foreach ($entry in $ocrMetadata.files) {
+    $source = Get-SafeModelFile $ocrRoot $entry.path
+    $destination = Join-Path $ocrDestinationRoot $entry.path
+    New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($destination)) -Force | Out-Null
+    Copy-Item -LiteralPath $source -Destination $destination
+    if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine $entry.sha256) { throw "OCR changed after validation: $($entry.path)" }
+}
+[IO.File]::WriteAllBytes((Join-Path $ocrDestinationRoot 'ocr-runtime.json'), $ocrManifestBytes)
 
 # Copy the exact pinned upstream components, never arbitrary developer binaries.
 New-Item -ItemType Directory -Path (Join-Path $payload 'engine') | Out-Null
@@ -257,78 +329,99 @@ foreach ($pack in $modelPacks) {
 }
 
 $utf8 = New-Object Text.UTF8Encoding($false)
-[IO.File]::WriteAllText((Join-Path $payload 'portable.marker'), "TYsearch portable`n", $utf8)
-$portableNotes = @'
-TYsearch unpacked development/test distribution
+$fullPayload = $payload
+$variants = @($Variant)
+if ($Variant -eq 'Both') { $variants = @('Full', 'Light') }
+foreach ($packageVariant in $variants) {
+    $payload = $fullPayload
+    if ($packageVariant -eq 'Light' -and $Variant -eq 'Both') {
+        $payload = Join-Path $stage 'payload-light'
+        New-Item -ItemType Directory -Path $payload | Out-Null
+        foreach ($entry in Get-ChildItem -LiteralPath $fullPayload -Force) {
+            if ($entry.Name -ne 'data') { Copy-Item -LiteralPath $entry.FullName -Destination $payload -Recurse }
+        }
+    }
+    $directoryName = "TYPouch-$version-$packageVariant-win-x64-unpacked"
+    $installerName = "TYPouch-$version-$packageVariant-Setup-win-x64.exe"
+    [IO.File]::WriteAllText((Join-Path $payload 'portable.marker'), "TYPouch portable`n", $utf8)
+    $translationNote = 'Translation runtime and both model directions are included for offline use.'
+    if ($packageVariant -eq 'Light') {
+        $translationNote = 'Translation engine is not included. Use Settings to download or import it before translating. Existing installed models are retained on upgrade.'
+        if (Test-Path -LiteralPath (Join-Path $payload 'data\models')) { throw 'Light payload must not contain translation model data.' }
+    }
+    $portableNotes = @"
+TYPouch $packageVariant unpacked development/test distribution
 
-Start TYSearch.exe from a writable folder. No .NET or Python installation is required.
-Translation is offline only; runtime and both model directions are included.
+Start TYPouch.exe from a writable folder. No .NET installation is required.
+$translationNote
 The official Everything engine and its initialization component are bundled.
 Existing compatible indexing services are reused without changing their configuration.
 
 With portable.marker, all settings, skins, logs and models are in data/ beside the EXE.
-The per-user installer retains this layout and preserves personal data on upgrade.
+Both installer variants share the same application identity and preserve personal data on upgrade.
 Disable autostart before moving this unpacked directory.
-Formal releases use the versioned Setup EXE. No ZIP is generated.
+Formal releases use the versioned Full or Light Setup EXE. No ZIP is generated.
 SHA256SUMS.txt covers the original payload, excluding this manifest itself.
-'@
-[IO.File]::WriteAllText((Join-Path $payload 'UNPACKED.txt'), ($portableNotes -replace "`r`n", "`n") + "`n", $utf8)
-Copy-Item -LiteralPath $changeLog -Destination (Join-Path $payload 'CHANGELOG.md') -Force
-$notes = [IO.File]::ReadAllText($changeLog) -replace '(?m)^#{1,6}\s*', ''
-[IO.File]::WriteAllText((Join-Path $payload 'RELEASE-NOTES.txt'), $notes, [Text.UTF8Encoding]::new($true))
-
-function Get-PayloadNames {
+"@
+    [IO.File]::WriteAllText((Join-Path $payload 'UNPACKED.txt'), ($portableNotes -replace "`r`n", "`n") + "`n", $utf8)
+    Copy-Item -LiteralPath $changeLog -Destination (Join-Path $payload 'CHANGELOG.md') -Force
+    $notes = [IO.File]::ReadAllText($changeLog) -replace '(?m)^#{1,6}\s*', ''
+    [IO.File]::WriteAllText((Join-Path $payload 'RELEASE-NOTES.txt'), $notes, [Text.UTF8Encoding]::new($true))
     [string[]]$names = @(Get-ChildItem -LiteralPath $payload -File -Recurse | ForEach-Object {
         $_.FullName.Substring($payload.Length + 1).Replace('\', '/')
-    })
+    } | Where-Object { $_ -ne 'SHA256SUMS.txt' })
     [Array]::Sort($names, [StringComparer]::Ordinal)
-    return $names
-}
-$hashLines = foreach ($name in Get-PayloadNames) {
-    $hash = (Get-FileHash -LiteralPath (Join-Path $payload $name) -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $name"
-}
-[IO.File]::WriteAllText((Join-Path $payload 'SHA256SUMS.txt'), ($hashLines -join "`n") + "`n", $utf8)
+    $hashLines = foreach ($name in $names) {
+        $hash = (Get-FileHash -LiteralPath (Join-Path $payload $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $name"
+    }
+    [IO.File]::WriteAllText((Join-Path $payload 'SHA256SUMS.txt'), ($hashLines -join "`n") + "`n", $utf8)
 
-# Publish a clean directory for testing, never an archive.
-if ($Format -ne 'Installer') {
-    $unpacked = Join-Path $outputRoot $directoryName
-    $pending = $unpacked + '.pending-' + [Guid]::NewGuid().ToString('N')
-    New-Item -ItemType Directory -Path $pending | Out-Null
-    foreach ($entry in Get-ChildItem -LiteralPath $payload -Force) {
-        Copy-Item -LiteralPath $entry.FullName -Destination $pending -Recurse
+    # Publish clean test directories while preserving earlier local evidence and installed models.
+    if ($Format -ne 'Installer') {
+        $unpacked = Join-Path $outputRoot $directoryName
+        $pending = $unpacked + '.pending-' + [Guid]::NewGuid().ToString('N')
+        New-Item -ItemType Directory -Path $pending | Out-Null
+        foreach ($entry in Get-ChildItem -LiteralPath $payload -Force) {
+            Copy-Item -LiteralPath $entry.FullName -Destination $pending -Recurse
+        }
+        if (Test-Path -LiteralPath $unpacked) {
+            Assert-NoReparsePath $unpacked
+            Move-Item -LiteralPath $unpacked -Destination ($unpacked + '.previous-' + [Guid]::NewGuid().ToString('N'))
+        }
+        Move-Item -LiteralPath $pending -Destination $unpacked
+        Write-Output "STAGE=unpacked-complete VARIANT=$packageVariant DIRECTORY=$unpacked VERSION=$version"
     }
-    if (Test-Path -LiteralPath $unpacked) {
-        Assert-NoReparsePath $unpacked
-        # Retain previous test data instead of deleting an existing unpacked tree.
-        Move-Item -LiteralPath $unpacked -Destination ($unpacked + '.previous-' + [Guid]::NewGuid().ToString('N'))
+    if ($Format -ne 'Unpacked') {
+        Write-Output "STAGE=installer-start VARIANT=$packageVariant VERSION=$version"
+        $compilerOutput = Join-Path $stage ("installer-output-" + $packageVariant)
+        New-Item -ItemType Directory -Path $compilerOutput | Out-Null
+        $modelInclude = Join-Path $stage ("model-files-" + $packageVariant + '.iss')
+        $includedPacks = @()
+        if ($packageVariant -eq 'Full') { $includedPacks = $modelPacks }
+        Write-ModelFilesInclude $includedPacks $payload $modelInclude
+        $compilerArgs = @('/Qp', "/DAppVersion=$version", "/DPackageVariant=$packageVariant", "/DModelFilesInclude=$modelInclude",
+            "/DPayloadDirectory=$payload", "/DOutputDirectory=$compilerOutput", $installerScript)
+        & $CompilerPath @compilerArgs 2>&1 | Tee-Object -FilePath (Join-Path $stage ("installer-" + $packageVariant + '.log')) | ForEach-Object { Write-Output $_ }
+        if ($LASTEXITCODE -ne 0) { throw "Installer compile failed ($LASTEXITCODE). Work: $stage" }
+        $builtInstaller = Join-Path $compilerOutput $installerName
+        if (-not (Test-Path -LiteralPath $builtInstaller -PathType Leaf)) { throw 'Installer compiler produced no expected EXE.' }
+        $destination = Join-Path $outputRoot $installerName
+        $pendingInstaller = $destination + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+        Copy-Item -LiteralPath $builtInstaller -Destination $pendingInstaller
+        if (Test-Path -LiteralPath $destination -PathType Leaf) { [IO.File]::Replace($pendingInstaller, $destination, [NullString]::Value) }
+        else { [IO.File]::Move($pendingInstaller, $destination) }
+        $digest = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+        [IO.File]::WriteAllText(($destination + '.sha256'), "$digest  $installerName`n", $utf8)
+        Write-Output "STAGE=installer-complete VARIANT=$packageVariant EXE=$destination VERSION=$version BYTES=$((Get-Item -LiteralPath $destination).Length) SHA256=$digest"
     }
-    Move-Item -LiteralPath $pending -Destination $unpacked
-    Write-Output "STAGE=unpacked-complete DIRECTORY=$unpacked VERSION=$version"
-}
-if ($Format -ne 'Unpacked') {
-    Write-Output "STAGE=installer-start VERSION=$version"
-    $compilerOutput = Join-Path $stage 'installer-output'
-    New-Item -ItemType Directory -Path $compilerOutput | Out-Null
-    $compilerArgs = @('/Qp', "/DAppVersion=$version", "/DPayloadDirectory=$payload", "/DOutputDirectory=$compilerOutput", $installerScript)
-    & $CompilerPath @compilerArgs 2>&1 | Tee-Object -FilePath (Join-Path $stage 'installer.log') | ForEach-Object { Write-Output $_ }
-    if ($LASTEXITCODE -ne 0) { throw "Installer compile failed ($LASTEXITCODE). Work: $stage" }
-    $builtInstaller = Join-Path $compilerOutput $installerName
-    if (-not (Test-Path -LiteralPath $builtInstaller -PathType Leaf)) { throw 'Installer compiler produced no expected EXE.' }
-    $destination = Join-Path $outputRoot $installerName
-    $pendingInstaller = $destination + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
-    Copy-Item -LiteralPath $builtInstaller -Destination $pendingInstaller
-    if (Test-Path -LiteralPath $destination -PathType Leaf) { [IO.File]::Replace($pendingInstaller, $destination, [NullString]::Value) }
-    else { [IO.File]::Move($pendingInstaller, $destination) }
-    $digest = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
-    [IO.File]::WriteAllText(($destination + '.sha256'), "$digest  $installerName`n", $utf8)
-    Write-Output "STAGE=installer-complete EXE=$destination VERSION=$version BYTES=$((Get-Item -LiteralPath $destination).Length) SHA256=$digest"
 }
 if (-not $KeepWork) {
     $resolvedStage = [IO.Path]::GetFullPath($stage)
     if (-not (Test-Within $resolvedStage $workRoot) -or
-        [IO.Path]::GetFileName($resolvedStage) -notmatch '^TYsearch-package-[0-9a-f]{32}$') {
+        [IO.Path]::GetFileName($resolvedStage) -notmatch '^p-[0-9a-f]{12}$') {
         throw 'Refusing to clean a path outside this packaging run.'
     }
+    Assert-NoReparsePath $resolvedStage
     Remove-Item -LiteralPath $resolvedStage -Recurse -Force
 }

@@ -11,7 +11,7 @@ public sealed record LanPeer(string Id, string Name, string Address, int Port, D
     public string? User { get; init; }
     public string? Host { get; init; }
     public bool CanForceSend => Protocol == LanProtocol.Native;
-    public string ProtocolLabel => Protocol switch { LanProtocol.Native => "TYsearch", LanProtocol.Nwt => "内网通", _ => "飞秋 / 飞鸽 (IPMSG)" };
+    public string ProtocolLabel => Protocol switch { LanProtocol.Native => "TYPouch", LanProtocol.Nwt => "内网通", _ => "飞秋 / 飞鸽 (IPMSG)" };
 }
 public enum FileConflictPolicy { KeepBoth, Replace }
 public sealed record ExistingFileIdentity(string Path, long Length, long ModifiedUtcTicks)

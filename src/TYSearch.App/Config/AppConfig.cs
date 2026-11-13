@@ -17,6 +17,7 @@ public sealed class AppConfig
     public WebConfig Web { get; set; } = new();
     public CommandsConfig Commands { get; set; } = new();
     public TranslationConfig Translation { get; set; } = new();
+    public ScreenshotConfig Screenshot { get; set; } = new();
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }

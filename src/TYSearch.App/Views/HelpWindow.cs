@@ -20,7 +20,7 @@ public sealed class HelpWindow : Window
         var assembly = typeof(HelpWindow).Assembly;
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
             ?? assembly.GetName().Version?.ToString(3) ?? "未知版本";
-        Title = $"TYsearch 使用手册 · {version}";
+        Title = $"TYPouch 使用手册 · {version}";
         Icon = BitmapFrame.Create(new Uri($"pack://application:,,,/{assembly.GetName().Name};component/Assets/AppIcon.ico"));
         Width = 940;
         Height = 760;
@@ -35,7 +35,7 @@ public sealed class HelpWindow : Window
         // Keep the complete content surface opaque, including offscreen rendering.
         layout.SetResourceReference(Panel.BackgroundProperty, "WindowBackgroundBrush");
         var header = new StackPanel { Margin = new Thickness(28, 22, 28, 18) };
-        var title = new TextBlock { Text = "TYsearch 使用手册", FontSize = 25, FontWeight = FontWeights.SemiBold };
+        var title = new TextBlock { Text = "TYPouch 使用手册", FontSize = 25, FontWeight = FontWeights.SemiBold };
         title.SetResourceReference(TextBlock.ForegroundProperty, "ResultTitleBrush");
         var subtitle = new TextBlock { Text = $"当前版本 {version} · 随软件更新的离线帮助", FontSize = 13, Margin = new Thickness(0, 8, 0, 0) };
         subtitle.SetResourceReference(TextBlock.ForegroundProperty, "ResultPathBrush");

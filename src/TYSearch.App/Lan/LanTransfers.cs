@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Threading;
 using System.Windows.Threading;
 using TYSearch.Core.Lan;
@@ -24,6 +24,7 @@ public sealed partial class LanController
             if (device.UnreadCount != unread) { device.UnreadCount = unread; device.Refresh(); }
         }
         Changed(nameof(PendingFiles)); Changed(nameof(SelectedPendingFiles));
+        Changed(nameof(UnseenFiles)); Changed(nameof(HasUnseenFiles));
         ChangedState?.Invoke();
     }
 
@@ -33,6 +34,7 @@ public sealed partial class LanController
         var completion = new TaskCompletionSource<ReceiveDecision?>(TaskCreationOptions.RunContinuationsAsynchronously);
         await _dispatcher.InvokeAsync(() =>
         {
+            if (!Enabled || _disposed) { completion.TrySetResult(null); return; }
             Seen(offer.Sender);
             record = Records.FirstOrDefault(r => !r.Outgoing && r.IsFile && r.Id == offer.Id && r.PeerId == offer.Sender.Id);
             if (record is null)
@@ -68,60 +70,12 @@ public sealed partial class LanController
         record.Refresh(); RefreshTransferViews(); return true;
     }
 
-    private async Task SendRootAsync(string path, bool forced, LanPeer peer)
-    {
-        if (Records.Any(r => r.Outgoing && r.IsFile && r.Active && r.PeerId == peer.Id && string.Equals(r.SourcePath, path, StringComparison.OrdinalIgnoreCase)))
-        { Notice = "该文件已经在此联系人的传输列表中。"; return; }
-        if (_transfers.Count >= 64) { Notice = "文件任务已达64个，请等待或取消已有任务。"; return; }
-        var record = NewRecord(peer, true); record.IsFile = true; record.Forced = forced;
-        record.SourcePath = path; record.FileName = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar)); record.State = "Queued";
-        AddRecord(record);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        _transfers[record.Id] = cts;
-        bool slot = false;
-        try
-        {
-            var manifest = await Task.Run(() => TransferManifest.FromPaths(new[] { path }), cts.Token);
-            record.TotalBytes = manifest.TotalBytes; record.Refresh();
-            await SaveJournalAsync();
-            await _sendSlots.WaitAsync(cts.Token); slot = true;
-            if (peer.Protocol == LanProtocol.Nwt)
-            {
-                if (forced) throw new InvalidOperationException("该客户端尚未开放免确认主动发送，请使用普通发送。");
-                var adapter = _nwt ?? throw new InvalidOperationException("内网通兼容服务尚未启用。");
-                await adapter.SendFilesAsync(peer, manifest, record.Id, cts.Token);
-            }
-            else if (peer.Protocol == LanProtocol.Ipmsg)
-            {
-                if (forced) throw new InvalidOperationException("该客户端不支持免确认主动发送，请使用普通发送。");
-                var adapter = _ipmsg ?? throw new InvalidOperationException("第三方兼容服务尚未启用。");
-                await adapter.SendFilesAsync(peer, manifest, record.Id, cts.Token);
-            }
-            else
-            {
-                var node = _node ?? throw new InvalidOperationException("局域网服务已暂停。");
-                await node.SendFilesAsync(peer, manifest, forced, record.Id, cts.Token);
-            }
-        }
-        catch (OperationCanceledException) { if (record.State is not ("Completed" or "SenderCanceled" or "ReceiverCanceled")) record.State = "Canceled"; }
-        catch (TransferRejectedException) { record.State = "Rejected"; }
-        catch (Exception ex) when (Expected(ex))
-        {
-            Tick(); if (record.State is not ("Completed" or "Unknown" or "SenderCanceled" or "ReceiverCanceled")) record.State = "Failed";
-            record.FailureReason = ex.Message; Notice = "文件传输：" + ex.Message;
-        }
-        finally
-        {
-            _transfers.Remove(record.Id); if (slot) _sendSlots.Release();
-            Tick(); record.Refresh(); RefreshTransferViews(); await TrySaveJournalAsync();
-        }
-    }
-
     private async Task CancelFileAsync(LanRecord record)
     {
         try
         {
-            var peer = Devices.FirstOrDefault(d => d.Id == record.PeerId)?.Peer;
+            if (record.Outgoing && await CancelQueuedFileAsync(record)) return;
+            var peer = Devices.FirstOrDefault(d => d.Id == record.PeerId && d.Peer.Protocol == record.Protocol)?.Peer;
             if (record.Protocol == LanProtocol.Native && peer is not null && _node is not null &&
                 !await _node.CancelTransferAsync(peer, record.Id, record.Outgoing, _lifetime.Token))
             { Notice = "文件已进入最终保存阶段，正在确认结果。"; return; }
@@ -153,7 +107,26 @@ public sealed partial class LanController
     public Task RetryFileAsync(LanRecord record)
     {
         if (!record.CanRetry) throw new InvalidOperationException("原文件不可用或任务仍在进行。");
-        var peer = Devices.FirstOrDefault(d => d.Id == record.PeerId && d.Online)?.Peer ?? throw new InvalidOperationException("对方当前不在线。");
-        return SendFilesAsync(new[] { record.SourcePath! }, record.Forced && peer.CanForceSend, peer);
+        var peer = Devices.FirstOrDefault(d => d.Id == record.PeerId && d.Peer.Protocol == record.Protocol)?.Peer
+            ?? new LanPeer(record.PeerId, record.PeerName, record.PeerAddress, record.PeerPort, DateTimeOffset.MinValue) { Protocol = record.Protocol };
+        return RetryQueuedFileAsync(record, peer);
+    }
+
+    private async Task RetryQueuedFileAsync(LanRecord record, LanPeer peer)
+    {
+        if (_transfers.ContainsKey(record.Id) || _queueClaims.Contains(record.Id)) throw new InvalidOperationException("原任务仍在结束处理中，请稍后重试。");
+        await _outboxGate.WaitAsync();
+        try
+        {
+            var next = _outbox.Where(i => i.Record.Id != record.Id).ToArray();
+            if (next.Length != _outbox.Count)
+            {
+                await Task.Run(() => _storage.SaveOutbox(next));
+                _outbox.RemoveAll(i => i.Record.Id == record.Id);
+                record.LocalQueuePending = false;
+            }
+        }
+        finally { _outboxGate.Release(); }
+        await SendFilesAsync(new[] { record.SourcePath! }, record.Forced && peer.CanForceSend, peer);
     }
 }

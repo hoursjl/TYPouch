@@ -6,6 +6,7 @@ using TYSearch.App.Appearance;
 using TYSearch.App.Config;
 using TYSearch.App.Hotkey;
 using TYSearch.App.Search;
+using TYSearch.App.Screenshot;
 using TYSearch.App.Services;
 using TYSearch.App.Tray;
 using TYSearch.App.Views;
@@ -25,6 +26,9 @@ public partial class App : Application
     private DoubleCtrlHook? _hook;
     private SearchToggleHotkey? _searchShortcut;
     private string? _searchShortcutNotice;
+    private SearchToggleHotkey? _screenshotShortcut;
+    private string? _screenshotShortcutNotice;
+    private CaptureCoordinator? _capture;
     private SelectionTranslationHotkey? _selectionHook;
     private TrayIcon? _tray;
     private SearchWindow? _searchWindow;
@@ -42,6 +46,9 @@ public partial class App : Application
     private string? _indexStatusMessage;
     private bool _indexSetupActive;
     private LanController? _lan;
+    private bool _lanAttentionEnabled;
+    private Window? _translationEnginePrompt;
+    private bool _translationEnginePromptPending;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -60,15 +67,22 @@ public partial class App : Application
         _tray = new TrayIcon();
         SyncTrayAppearance();
         _tray.ToggleRequested += ToggleSearchWindow;
+        _tray.OpenRequested += OpenFromTray;
         _tray.LanRequested += () => EnsureWindow().ShowLanConversation();
         _tray.NotificationClicked += () => EnsureWindow().ShowLanConversation(_lan?.LastNotificationPeerId);
         _tray.SettingsRequested += ShowSettings;
+        _tray.ScreenshotRequested += () => Dispatcher.BeginInvoke(StartScreenshot);
         _tray.ExitRequested += Shutdown;
         _tray.HelpRequested += ShowHelp;
         _lan = new LanController(Dispatcher, paths.ConfigDirectory, paths.DataDirectory);
-        _lan.Notification += (title, body) => _tray?.ShowNotification(title, body);
+        _lan.Notification += (title, body) => { if (_lan.Enabled) _tray?.ShowNotification(title, body); };
+        _lanAttentionEnabled = _lan.Enabled;
         _lan.ChangedState += () =>
-        { _searchWindow?.RefreshLanStatus(); _tray?.SetUnread(_lan.Unread, _lan.UnseenFiles); };
+        {
+            _searchWindow?.RefreshLanStatus(); _tray?.SetUnread(_lan.Unread, _lan.UnseenFiles);
+            if (_lanAttentionEnabled && !_lan.Enabled) _tray?.ShowNotification("", "");
+            _lanAttentionEnabled = _lan.Enabled;
+        };
         _ = InitializeLanAsync();
         InstallHotkeys();
         if (_configStore.UsedDefaults) _statusNotice = "配置文件无法读取，当前使用默认设置。";
@@ -76,6 +90,44 @@ public partial class App : Application
         _bundledIndex = new BundledIndexService(dataDirectory: Path.Combine(paths.DataDirectory, "index"));
         _indexStartup = new BundledIndexStartup(_bundledIndex);
         _ = EnsureBundledIndexAsync(false);
+        _ = CheckTranslationEngineAsync();
+    }
+
+    private async Task CheckTranslationEngineAsync()
+    {
+        try
+        {
+            var notice = new TranslationEngineNotice(_models!, Path.Combine(AppContext.BaseDirectory, "Runtime", "translate_worker.py"));
+            if (await notice.IsInstalledAsync(_lifetime.Token)) return;
+            _translationEnginePromptPending = true;
+            ShowTranslationEnginePrompt();
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void ShowTranslationEnginePrompt()
+    {
+        if (!_translationEnginePromptPending || _lifetime.IsCancellationRequested || _capture?.IsActive == true) return;
+        _translationEnginePromptPending = false;
+        if (_settingsWindow?.IsVisible == true) return;
+        var prompt = TranslationEngineNotice.CreatePrompt(ShowTranslationSettings);
+        _translationEnginePrompt = prompt;
+        prompt.Closed += (_, _) => { if (_translationEnginePrompt == prompt) _translationEnginePrompt = null; };
+        prompt.Show();
+    }
+
+    private void ShowTranslationSettings()
+    {
+        ShowSettings();
+        if (_settingsWindow?.FindName("SettingsTabs") is System.Windows.Controls.TabControl tabs)
+            tabs.SelectedItem = tabs.Items.OfType<System.Windows.Controls.TabItem>().FirstOrDefault(tab => tab.Header?.ToString() == "翻译");
+    }
+
+    private void ShowScreenshotSettings()
+    {
+        ShowSettings();
+        if (_settingsWindow?.FindName("SettingsTabs") is System.Windows.Controls.TabControl tabs)
+            tabs.SelectedItem = tabs.Items.OfType<System.Windows.Controls.TabItem>().FirstOrDefault(tab => tab.Header?.ToString() == "截图");
     }
 
     private async Task InitializeLanAsync()
@@ -86,9 +138,9 @@ public partial class App : Application
     private TranslationService CreateTranslation()
     {
         var service = new TranslationService(_models);
-        service.Completed += (channel, elapsed, ok) => _log?.TryWrite(
-            ok ? AppLogEvent.TranslationCompleted : AppLogEvent.TranslationFailed,
-            ok ? AppLogLevel.Information : AppLogLevel.Warning, (int)channel, elapsed);
+        service.Finished += result => _log?.TryWrite(
+            result.Ok ? AppLogEvent.TranslationCompleted : AppLogEvent.TranslationFailed,
+            result.Ok ? AppLogLevel.Information : AppLogLevel.Warning, result.WorkerExitCode, result.ElapsedMs, (int?)result.WorkerError);
         return service;
     }
 
@@ -123,6 +175,8 @@ public partial class App : Application
         _searchShortcutNotice = null;
         _selectionHook?.Dispose();
         _selectionHook = null;
+        // Release previous owners before a shortcut is reassigned to capture.
+        UpdateScreenshotHotkey();
         _hook = new DoubleCtrlHook(_config!.Hotkey.Summon.MaxIntervalMs);
         _hook.DoubleCtrlPressed += () => Dispatcher.BeginInvoke(ToggleSearchWindow);
         try { _hook.Start(); }
@@ -146,6 +200,59 @@ public partial class App : Application
         _log?.TryWrite(AppLogEvent.HotkeyFailed, AppLogLevel.Warning);
     }
 
+    private void UpdateScreenshotHotkey()
+    {
+        _capture?.Cancel();
+        _screenshotShortcut?.Dispose();
+        _screenshotShortcut = null;
+        _screenshotShortcutNotice = null;
+        InstallScreenshotHotkey(_config!.Screenshot);
+    }
+
+    private void InstallScreenshotHotkey(ScreenshotConfig config)
+    {
+        if (!config.FeatureEnabled || !config.Enabled) return;
+        _screenshotShortcutNotice = config.Validate(_config!.Hotkey.SearchToggle, _config.Translation);
+        if (_screenshotShortcutNotice is null)
+        {
+            var registration = new SearchToggleHotkey(config.ModifierMask, config.VirtualKey);
+            registration.Pressed += () => Dispatcher.BeginInvoke(StartScreenshot);
+            if (registration.TryStart()) { _screenshotShortcut = registration; return; }
+            registration.Dispose();
+            _screenshotShortcutNotice = "截图快捷键无法注册，可能已被其他程序占用；请在设置的截图页更换组合键。托盘截图仍可使用。";
+        }
+        _tray?.ShowNotification("截图快捷键未启用", _screenshotShortcutNotice);
+        _log?.TryWrite(AppLogEvent.HotkeyFailed, AppLogLevel.Warning);
+    }
+
+    private void StartScreenshot()
+    {
+        if (_capture?.IsActive == true) return;
+        // Entry points lead to explicit consent instead of capturing while disabled.
+        if (_config?.Screenshot.FeatureEnabled != true) { ShowScreenshotSettings(); return; }
+        if (_capture is null)
+        {
+            _capture = new CaptureCoordinator(selectedOcrEngine: () => _config!.Screenshot.OcrEngine);
+            _capture.TranslateTextAsync = async (text, token) =>
+            {
+                var result = await _translation!.TranslateAsync(text, cancellationToken: token);
+                if (!result.Ok) throw new InvalidOperationException(result.Error ?? "本地翻译失败。");
+                return result.Text ?? "";
+            };
+            _capture.OpenTranslationSettings = ShowTranslationSettings;
+            _capture.Notice += message => _tray?.ShowNotification("截图", message);
+            _capture.SessionEnded += () =>
+            {
+                if (!_lifetime.IsCancellationRequested) InstallSelectionHotkey(_config!.Translation);
+                ShowTranslationEnginePrompt();
+            };
+        }
+        // Suspend selection capture so it cannot synthesize Ctrl+C over the overlay.
+        _selectionHook?.Dispose();
+        _selectionHook = null;
+        _capture.Start();
+    }
+
     private void InstallSelectionHotkey(TranslationConfig config)
     {
         if (!config.SelectionHotkeyEnabled) return;
@@ -159,6 +266,7 @@ public partial class App : Application
         };
         _selectionHook.TextCaptured += text =>
         {
+            if (_capture?.IsActive == true) return;
             var window = EnsureWindow();
             window.Present();
             window.ShowSelectionTranslation(text);
@@ -170,12 +278,13 @@ public partial class App : Application
     {
         if (_searchWindow is not null) return _searchWindow;
         _localSearch ??= new LocalSearchController(Dispatcher);
-        _searchWindow = new SearchWindow();
+        _searchWindow = new SearchWindow { LanDiagnosticLog = _log };
         if (_lan is not null) _searchWindow.AttachLan(_lan);
         _searchWindow.Attach(_localSearch);
         ConfigureWindow();
         _searchWindow.OpenSettingsRequested += ShowSettings;
         _searchWindow.OpenHelpRequested += ShowHelp;
+        _searchWindow.ScreenshotRequested += StartScreenshot;
         _searchWindow.IsVisibleChanged += (_, _) => _tray?.SetWindowVisible(_searchWindow.IsVisible);
         return _searchWindow;
     }
@@ -190,24 +299,37 @@ public partial class App : Application
         _searchWindow.RefreshConfigurationRoute();
     }
 
+    private void OpenFromTray()
+    {
+        if (_capture?.IsActive == true) return;
+        // Tray attention opens its conversation; keyboard search keeps its own route.
+        if (_lan is { } lan && (lan.Unread > 0 || lan.UnseenFiles > 0))
+            EnsureWindow().ShowLanConversation(lan.LastNotificationPeerId);
+        else ToggleSearchWindow();
+    }
+
     private void ToggleSearchWindow()
     {
+        if (_capture?.IsActive == true) return;
         var window = EnsureWindow();
         if (window.IsVisible) window.Hide();
         else
         {
             window.Present();
-            if ((_searchShortcutNotice ?? _statusNotice) is { } notice) window.SetStatusMessage(notice, true);
+            if ((_screenshotShortcutNotice ?? _searchShortcutNotice ?? _statusNotice) is { } notice) window.SetStatusMessage(notice, true);
         }
     }
 
     private void ShowSettings()
     {
+        if (_capture?.IsActive == true) return;
         SyncAutoStartState();
         if (_settingsWindow?.IsVisible == true) { _settingsWindow.Activate(); return; }
         _searchWindow?.Hide();
         var window = new SettingsWindow(_config!);
         _settingsWindow = window;
+        window.SearchShortcutNotice = _searchShortcutNotice;
+        window.ScreenshotShortcutNotice = _screenshotShortcutNotice;
         window.SetConfigLocation(_configStore!.ConfigPath);
         if (_indexStatusMessage is { } indexStatus) window.SetIndexStatus(indexStatus);
         _settingsWork = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -224,6 +346,7 @@ public partial class App : Application
 
     private void ShowHelp()
     {
+        if (_capture?.IsActive == true) return;
         _searchWindow?.Hide();
         if (_helpWindow?.IsVisible == true) { _helpWindow.Activate(); return; }
         var window = new HelpWindow();
@@ -254,7 +377,7 @@ public partial class App : Application
             {
                 BundledIndexState.NeedsNtfsPermission => status.Message,
                 BundledIndexState.Starting or BundledIndexState.IpcAvailable => "正在建立本地索引，首次准备可能需要一些时间。",
-                BundledIndexState.MissingFiles or BundledIndexState.IntegrityFailure => "内置索引组件缺失或损坏，请重新安装 TYsearch。",
+                BundledIndexState.MissingFiles or BundledIndexState.IntegrityFailure => "内置索引组件缺失或损坏，请重新安装 TYPouch。",
                 _ => "本地索引暂未就绪，可在设置的常规页重试索引准备。"
             };
             SetIndexStatus(message);
@@ -269,7 +392,7 @@ public partial class App : Application
             or System.ComponentModel.Win32Exception or System.Security.SecurityException)
         {
             _statusNotice = ex is InvalidDataException
-                ? "内置索引初始化组件损坏，请重新安装 TYsearch。"
+                ? "内置索引初始化组件损坏，请重新安装 TYPouch。"
                 : "本地索引准备未完成，可在设置的常规页重试。";
             SetIndexStatus(_statusNotice);
             if (_searchWindow?.IsVisible == true) _searchWindow.SetStatusMessage(_statusNotice, true);
@@ -328,7 +451,8 @@ public partial class App : Application
         _statusNotice = null;
         ApplySkin();
         InstallHotkeys();
-        if (_settingsWindow is { } settings) settings.SearchShortcutNotice = _searchShortcutNotice;
+        if (_settingsWindow is { } settings)
+        { settings.SearchShortcutNotice = _searchShortcutNotice; settings.ScreenshotShortcutNotice = _screenshotShortcutNotice; }
         ConfigureWindow();
         _log?.TryWrite(AppLogEvent.ConfigurationSaved);
     }
@@ -393,6 +517,8 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _lifetime.Cancel();
+        _capture?.Dispose();
+        _screenshotShortcut?.Dispose();
         _lan?.Dispose();
         _settingsWork?.Cancel();
         _localSearch?.Dispose();

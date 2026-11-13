@@ -10,7 +10,8 @@ public enum AppLogEvent
 {
     ApplicationStarted, ApplicationStopped, ConfigurationLoaded, ConfigurationSaved,
     ConfigurationFailed, SkinApplied, SkinFallback, AutoStartChanged, AutoStartFailed, UnhandledError,
-    HotkeyFailed, ModelInstalled, ModelFailed, TranslationCompleted, TranslationFailed, IndexReady, IndexFailed
+    HotkeyFailed, ModelInstalled, ModelFailed, TranslationCompleted, TranslationFailed, IndexReady, IndexFailed,
+    LanDragEnter, LanDragDrop, LanDragError, SearchActivationFailed
 }
 
 // Fixed events and numeric error codes prevent accidental query, translation or key logging.
@@ -32,11 +33,11 @@ public sealed class AppLog
         MaxFiles = maxFiles;
     }
 
-    public bool TryWrite(AppLogEvent eventId, AppLogLevel level = AppLogLevel.Information, int? errorCode = null, long? elapsedMilliseconds = null)
+    public bool TryWrite(AppLogEvent eventId, AppLogLevel level = AppLogLevel.Information, int? errorCode = null, long? elapsedMilliseconds = null, int? detailCode = null)
     {
         if (!Enum.IsDefined(eventId) || !Enum.IsDefined(level)) return false;
         var line = string.Create(CultureInfo.InvariantCulture,
-            $"{DateTimeOffset.UtcNow:O} {level} {eventId}{(errorCode.HasValue ? $" code=0x{errorCode.Value:X8}" : "")}{(elapsedMilliseconds.HasValue ? $" elapsedMs={Math.Clamp(elapsedMilliseconds.Value, 0, 86400000)}" : "")}\n");
+            $"{DateTimeOffset.UtcNow:O} {level} {eventId}{(errorCode.HasValue ? $" code=0x{errorCode.Value:X8}" : "")}{(detailCode.HasValue ? $" detail=0x{detailCode.Value:X8}" : "")}{(elapsedMilliseconds.HasValue ? $" elapsedMs={Math.Clamp(elapsedMilliseconds.Value, 0, 86400000)}" : "")}\n");
         lock (WriteLock)
         {
             try

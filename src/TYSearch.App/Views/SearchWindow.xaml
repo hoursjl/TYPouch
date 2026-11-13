@@ -13,7 +13,7 @@
         FontSize="{DynamicResource BaseFontSize}"
         TextOptions.TextFormattingMode="Ideal"
         TextOptions.TextRenderingMode="ClearType"
-        Icon="pack://application:,,,/TYSearch;component/Assets/AppIcon.ico"
+        Icon="pack://application:,,,/TYPouch;component/Assets/AppIcon.ico"
         PreviewKeyDown="OnPreviewKeyDown"
         Deactivated="OnDeactivated">
 
@@ -78,9 +78,13 @@
                               ToolTip="文件或文件夹名称必须完整一致，包含扩展名" Foreground="{DynamicResource ResultPathBrush}"
                               Checked="OnMatchOptionsChanged" Unchecked="OnMatchOptionsChanged" />
                 </StackPanel>
-                <Button Grid.Column="2" Content="?" Width="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="&#xE722;" FontFamily="Segoe MDL2 Assets" Width="28" Height="28" ToolTip="截图" AutomationProperties.Name="截图"
+                        Click="OnScreenshot" Foreground="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0"/>
+                <Button Content="?" Width="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"
                         ToolTip="使用帮助（F1）" Click="OnOpenHelp" Foreground="{DynamicResource AccentBrush}"
                         Background="Transparent" BorderThickness="0" FontWeight="SemiBold" />
+                </StackPanel>
             </Grid>
 
             <!-- Search field with leading magnifier glyph and placeholder -->

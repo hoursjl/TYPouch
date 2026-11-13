@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
@@ -32,7 +32,7 @@ public sealed partial class LanController : LanObservable, IDisposable
     private NwtAdapter? _nwt;
     private LanDevice? _selected;
     private string _filter = "";
-    private string _notice = "正在连接局域网并发现客户端…";
+    private string _notice = "局域网功能已关闭；点击开启后才会发现和连接客户端。";
     private bool _showTasks;
     private bool _viewVisible;
     private bool _windowActive;
@@ -60,6 +60,7 @@ public sealed partial class LanController : LanObservable, IDisposable
             if (record.Active) record.State = "Unknown";
             Records.Add(record);
         }
+        RestoreOutbox();
         _durableReceipts = ReceiptIndex(Records);
         DevicesView = CollectionViewSource.GetDefaultView(Devices);
         DevicesView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(LanDevice.Group)));
@@ -69,7 +70,7 @@ public sealed partial class LanController : LanObservable, IDisposable
         RecordsView.Filter = obj => obj is LanRecord r && SelectedMatches(r) && (!r.IsFile || !r.Active);
         TasksView = new ListCollectionView(Records);
         TasksView.Filter = obj => obj is LanRecord r && r.IsFile && r.Active && SelectedMatches(r);
-        if (_storage.RecoveryNotice is { } recovery) _notice = recovery;
+        if (!_outboxBlocked && _storage.RecoveryNotice is { } recovery) _notice = recovery;
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(200), DispatcherPriority.Background, (_, _) => Tick(), dispatcher);
         _timer.Start();
     }
@@ -77,20 +78,45 @@ public sealed partial class LanController : LanObservable, IDisposable
     public string MyName => Preferences.Name;
     public bool ThirdPartyEnabled => Preferences.ThirdPartyEnabled;
     public int NativePort => Preferences.NativePort;
-    public string ServiceText => _node is not null ? "局域网已在线" : "局域网未连接";
+    public bool Enabled => Preferences.Enabled;
+    public string ServiceToggleText => Enabled ? "关闭局域网" : "开启局域网";
+    public string ServiceText => !Enabled ? "局域网已关闭" : _node is not null ? "局域网已在线" : "局域网未连接";
     public string SelectedTitle => _selected?.Name ?? "选择一个客户端";
-    public string SelectedDetail => _selected is null ? "发现同网段和已添加网段中运行的 TYsearch 客户端" : $"{_selected.Detail} · {_selected.Group}";
+    public string SelectedDetail => _selected is null ? "发现同网段和已添加网段中运行的 TYPouch 客户端" : $"{_selected.Detail} · {_selected.Group}";
     public string ReceiveLocation => "接收位置：" + Preferences.ReceiveDirectory;
     public string Scope => $"发现范围：本机网段 + {Preferences.ExtraSubnets.Count} 个额外网段";
     public string Notice { get => _notice; private set { _notice = value; Changed(); ChangedState?.Invoke(); } }
-    public int Unread => Records.Count(r => !r.Outgoing && !r.IsFile && r.State != "Read");
-    public int UnseenFiles => Records.Count(r => !r.Outgoing && r.IsFile && !r.FileNoticeSeen);
-    public bool CanSend => _node is not null && _selected?.Online == true && (_selected.Peer.Protocol switch
+    public int Unread => Enabled ? Records.Count(r => !r.Outgoing && !r.IsFile && r.State != "Read") : 0;
+    public int UnseenFiles => Enabled ? Records.Count(r => !r.Outgoing && r.IsFile && !r.FileNoticeSeen) : 0;
+    public bool HasUnseenFiles => UnseenFiles > 0;
+    public bool CanSend => Enabled && _node is not null && _selected?.Online == true && (_selected.Peer.Protocol switch
     { LanProtocol.Native => true, LanProtocol.Nwt => _nwt is not null, _ => _ipmsg is not null });
     public bool CanForceSend => _selected?.Peer.CanForceSend == true;
-    public bool CanSendFolder => CanSend && _selected?.Peer.Protocol == LanProtocol.Native;
+    public bool CanSendFiles => Enabled && !_disposed && !_outboxBlocked && _selected is not null && Enum.IsDefined(_selected.Peer.Protocol);
+    public bool CanSendFolder => CanSendFiles && _selected?.Peer.Protocol == LanProtocol.Native;
     public bool Running => _node is not null;
     public bool ShowTasks { get => _showTasks; set { _showTasks = value; RecordsView.Refresh(); Changed(); UpdateReadState(); } }
+    internal void SelectConversationPeer(string peerId)
+    {
+        var device = Devices.FirstOrDefault(d => d.Id == peerId);
+        if (device is null)
+        {
+            var record = Records.LastOrDefault(r => r.PeerId == peerId);
+            if (record is null) return;
+            device = Devices.FirstOrDefault(d => SameAddress(d, record.PeerAddress));
+            if (device is null)
+            {
+                if (Devices.Count >= 256) { Notice = "设备列表已满，暂无法定位此历史会话。"; return; }
+                // Restored history can be viewed before discovery; never invent online presence.
+                var peer = new LanPeer(record.PeerId, record.PeerName, record.PeerAddress, record.PeerPort, DateTimeOffset.MinValue)
+                    { Protocol = record.Protocol };
+                var group = Preferences.PeerGroups.GetValueOrDefault(peerId, "未分组");
+                if (!Preferences.Groups.Contains(group)) group = "未分组";
+                device = new LanDevice(peer, group); Devices.Add(device);
+            }
+        }
+        Selected = device;
+    }
     public LanDevice? Selected
     {
         get => _selected;
@@ -113,8 +139,8 @@ public sealed partial class LanController : LanObservable, IDisposable
 
     public async Task InitializeAsync()
     {
-        // Receiving follows the application lifetime, including older paused configurations.
-        await SetEnabledAsync(true);
+        // Only a persisted opt-in may start discovery and listeners at startup.
+        if (Preferences.Enabled) await SetEnabledAsync(true);
     }
 
     public async Task SetEnabledAsync(bool enabled)
@@ -125,57 +151,82 @@ public sealed partial class LanController : LanObservable, IDisposable
             if (_disposed) return;
             if (!enabled)
             {
-                _refresh?.Cancel();
-                foreach (var transfer in _transfers.Values) transfer.Cancel();
-                var discovery = _discovery; _discovery = null;
-                var node = _node; _node = null;
-                var ipmsg = _ipmsg; _ipmsg = null;
-                var nwt = _nwt; _nwt = null;
-                if (nwt is not null) await nwt.DisposeAsync();
-                if (ipmsg is not null) await ipmsg.DisposeAsync();
-                if (discovery is not null) await discovery.DisposeAsync();
-                if (node is not null) await node.StopAsync();
                 Preferences.Enabled = false;
-                Notice = "已暂停局域网收发。";
+                Refresh(); ChangedState?.Invoke();
+                // Stop all transports even if persisting the preference fails.
+                try { SavePreferences(); }
+                finally { await StopTransportsAsync(); }
+                Notice = "局域网功能已关闭，发现、监听、连接和托盘提醒均已停止。";
             }
-            else if (_node is null)
+            else
             {
-                var node = new LanNode(Preferences.DeviceId, Preferences.Name, Preferences.ReceiveDirectory, Preferences.NativePort);
-                node.OnMessage = ReceiveMessageAsync;
-                node.AcceptOffer = ReceiveOfferAsync;
-                node.GetScopedReceiptStatus = (peerId, kind, id) => _durableReceipts.GetValueOrDefault(ReceiptKey(peerId, kind, id));
-                node.OnTransferCompleted = CommitReceivedFileAsync;
-                node.PeerSeen += QueuePeer;
-                node.ScopedReceiptReceived += (peerId, id, state) => _dispatcher.BeginInvoke(() => Receipt(peerId, id, state));
-                node.Progress += progress => { if (_pending.Count < 256 || _pending.ContainsKey(ProgressKey(progress))) _pending[ProgressKey(progress)] = progress; };
                 try
                 {
-                    node.Start();
-                    _node = node;
-                    _discovery = new LanDiscovery(node);
-                    _discovery.PeerSeen += QueuePeer;
-                    _discovery.Start();
+                    if (_node is null)
+                    {
+                        var node = new LanNode(Preferences.DeviceId, Preferences.Name, Preferences.ReceiveDirectory, Preferences.NativePort);
+                        node.OnMessage = ReceiveMessageAsync;
+                        node.AcceptOffer = ReceiveOfferAsync;
+                        node.GetScopedReceiptStatus = (peerId, kind, id) => _durableReceipts.GetValueOrDefault(ReceiptKey(peerId, kind, id));
+                        node.OnTransferCompleted = CommitReceivedFileAsync;
+                        node.PeerSeen += QueuePeer;
+                        node.ScopedReceiptReceived += (peerId, id, state) => _dispatcher.BeginInvoke(() => Receipt(peerId, id, state));
+                        node.Progress += progress => { if (_pending.Count < 256 || _pending.ContainsKey(ProgressKey(progress))) _pending[ProgressKey(progress)] = progress; };
+                        node.Start();
+                        _node = node;
+                        _discovery = new LanDiscovery(node);
+                        _discovery.PeerSeen += QueuePeer;
+                        _discovery.Start();
+                        Preferences.Enabled = true;
+                        Notice = "局域网收发已开启，正在发现客户端…";
+                        if (Preferences.ThirdPartyEnabled) StartThirdParty();
+                    }
                     Preferences.Enabled = true;
-                    Notice = "局域网收发已开启，正在发现客户端…";
-                    if (Preferences.ThirdPartyEnabled) StartThirdParty();
+                    SavePreferences();
                 }
-                catch { _node = null; await node.StopAsync(); throw; }
+                catch
+                {
+                    Preferences.Enabled = false;
+                    await StopTransportsAsync();
+                    throw;
+                }
             }
-            SavePreferences();
         }
-        finally { _stateGate.Release(); Refresh(); }
+        finally { _stateGate.Release(); Refresh(); ChangedState?.Invoke(); }
         if (enabled) await RefreshAsync();
+    }
+
+    private async Task StopTransportsAsync()
+    {
+        _refresh?.Cancel();
+        foreach (var transfer in _transfers.Values.ToArray()) transfer.Cancel();
+        foreach (var preparation in _preparingFiles.Values.ToArray()) preparation.Cancel();
+        var discovery = _discovery; _discovery = null;
+        var node = _node; _node = null;
+        var ipmsg = _ipmsg; _ipmsg = null;
+        var nwt = _nwt; _nwt = null;
+        try
+        {
+            await Task.WhenAll(nwt?.DisposeAsync().AsTask() ?? Task.CompletedTask,
+                ipmsg?.DisposeAsync().AsTask() ?? Task.CompletedTask,
+                discovery?.DisposeAsync().AsTask() ?? Task.CompletedTask,
+                node?.StopAsync() ?? Task.CompletedTask);
+        }
+        finally
+        {
+            _pendingPeers.Clear();
+            foreach (var device in Devices) { device.Peer = device.Peer with { LastSeenUtc = DateTimeOffset.MinValue }; device.Refresh(); }
+        }
     }
 
     public async Task RefreshAsync()
     {
-        if (_disposed) return;
-        if (_node is null) { await SetEnabledAsync(true); return; }
+        if (_disposed || !Preferences.Enabled || _node is null) return;
         await _stateGate.WaitAsync();
         try
         {
             // Retry missing adapters without interrupting existing sessions or native transfers.
-            if (!_disposed && Preferences.ThirdPartyEnabled) StartThirdParty();
+            if (!_disposed && Preferences.Enabled && _node is not null && Preferences.ThirdPartyEnabled) StartThirdParty();
         }
         finally { _stateGate.Release(); }
         if (_discovery is null || _disposed) return;
@@ -189,8 +240,8 @@ public sealed partial class LanController : LanObservable, IDisposable
             if (_nwt is not null) await _nwt.RefreshAsync(Preferences.ExtraSubnets.ToArray(), token);
             Notice = Preferences.ThirdPartyEnabled
                 ? _nwt is not null && _ipmsg is not null
-                    ? "已刷新 TYsearch、内网通原生及飞秋/飞鸽客户端。"
-                    : "TYsearch 已刷新；部分第三方服务未连接，请检查端口占用后重试刷新。"
+                    ? "已刷新 TYPouch、内网通原生及飞秋/飞鸽客户端。"
+                    : "TYPouch 已刷新；部分第三方服务未连接，请检查端口占用后重试刷新。"
                 : "发现请求已发送；客户端需已开启局域网接收。";
         }
         catch (OperationCanceledException) { }
@@ -280,7 +331,7 @@ public sealed partial class LanController : LanObservable, IDisposable
                 var adapter = _nwt; _nwt = null;
                 await adapter.DisposeAsync();
             }
-            Notice = "接收设置已保存；第三方兼容开关立即生效，端口修改在下次启动 TYsearch 后生效。";
+            Notice = "接收设置已保存；第三方兼容开关立即生效，端口修改在下次启动 TYPouch 后生效。";
             Refresh(); ChangedState?.Invoke();
         }
         finally { _stateGate.Release(); }
@@ -289,6 +340,7 @@ public sealed partial class LanController : LanObservable, IDisposable
 
     private void StartThirdParty()
     {
+        if (!Preferences.Enabled || _node is null) return;
         if (_nwt is null) StartNwt();
         if (_ipmsg is not null) return;
         var adapter = new IpmsgAdapter("TY-" + Preferences.DeviceId, Environment.MachineName.Replace(':', '_'), Preferences.Name, Preferences.IpmsgPort);
@@ -304,7 +356,7 @@ public sealed partial class LanController : LanObservable, IDisposable
         catch (SocketException ex)
         {
             _ = adapter.DisposeAsync();
-            Notice = $"TYsearch 接收正常；飞秋/飞鸽端口 {Preferences.IpmsgPort} 无法监听：{ex.Message}";
+            Notice = $"TYPouch 接收正常；飞秋/飞鸽端口 {Preferences.IpmsgPort} 无法监听：{ex.Message}";
         }
     }
 
@@ -322,7 +374,7 @@ public sealed partial class LanController : LanObservable, IDisposable
         catch (SocketException ex)
         {
             _ = adapter.DisposeAsync();
-            Notice = $"TYsearch 接收正常；内网通端口 {Preferences.NeiwangtongPort}–{Preferences.NeiwangtongPort + 2} 无法监听：{ex.Message}";
+            Notice = $"TYPouch 接收正常；内网通端口 {Preferences.NeiwangtongPort}–{Preferences.NeiwangtongPort + 2} 无法监听：{ex.Message}";
         }
     }
 
@@ -406,30 +458,32 @@ public sealed partial class LanController : LanObservable, IDisposable
     // Each selected root owns an invitation independently of the message composer.
     public Task SendFilesAsync(IEnumerable<string> paths, bool forced, LanPeer? target = null)
     {
-        if (_node is null || (target is null && (_selected is null || !_selected.Online))) throw new InvalidOperationException("请选择在线客户端并开启接收。");
+        if (target is null && _selected is null) throw new InvalidOperationException("请选择文件接收客户端。");
         var peer = target ?? _selected!.Peer;
         var roots = paths.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (roots.Length > 64) throw new InvalidOperationException("一次最多发送64个根文件或文件夹。");
-        return Task.WhenAll(roots.Select(path => SendRootAsync(path, forced, peer)));
+        if (!Enum.IsDefined(peer.Protocol) || string.IsNullOrWhiteSpace(peer.Id)) throw new InvalidOperationException("文件目标身份无效。");
+        if (peer.Protocol != LanProtocol.Native && roots.Any(Directory.Exists)) throw new InvalidOperationException("第三方客户端暂不支持文件夹发送。");
+        return EnqueueFilesAsync(roots, forced, peer);
     }
 
     public void Cancel(string id)
     {
-        var record = Records.FirstOrDefault(r => r.Id == id && r.IsFile && r.Active);
+        var record = Records.FirstOrDefault(r => r.Id == id && r.IsFile && r.CanCancel);
         if (record is not null) _ = CancelFileAsync(record);
     }
 
     public async Task ClearConversationAsync()
     {
         if (_selected is null) return;
-        foreach (var record in Records.Where(r => SelectedMatches(r) && !r.Active).ToArray()) Records.Remove(record);
+        foreach (var record in Records.Where(r => SelectedMatches(r) && !r.Active && !_outbox.Any(i => i.Record.Id == r.Id)).ToArray()) Records.Remove(record);
         await SaveJournalAsync(); Refresh(); ChangedState?.Invoke();
     }
 
     private void Seen(LanPeer peer)
     {
         if (_disposed || peer.Id == Preferences.DeviceId) return;
-        var device = Devices.FirstOrDefault(d => d.Id == peer.Id);
+        var device = Devices.FirstOrDefault(d => d.Id == peer.Id && d.Peer.Protocol == peer.Protocol);
         bool reconnect = device is null || !device.Online;
         if (device is null)
         {
@@ -444,17 +498,23 @@ public sealed partial class LanController : LanObservable, IDisposable
         RefreshTransferViews();
         Refresh();
         if (reconnect && peer.Protocol == LanProtocol.Native) _ = RecoverReceiptsAsync(peer);
+        PumpFileQueue();
     }
 
     private async Task RecoverReceiptsAsync(LanPeer peer)
     {
         var node = _node; if (node is null) return;
-        foreach (var record in Records.Where(r => r.Outgoing && r.PeerId == peer.Id && r.State is "Unknown" or "Delivered").TakeLast(100).ToArray())
+        foreach (var record in Records.Where(r => r.Outgoing && r.PeerId == peer.Id && r.Protocol == peer.Protocol && r.State is "Unknown" or "Delivered").TakeLast(100).ToArray())
         {
             try
             {
                 var state = await node.QueryReceiptAsync(peer, record.Id, record.IsFile ? "file" : "message", _lifetime.Token);
-                if (state == "Completed" && record.IsFile) { record.State = "Completed"; record.Bytes = record.TotalBytes; record.Refresh(); }
+                if (state == "Completed" && record.IsFile)
+                {
+                    record.State = "Completed"; record.Bytes = record.TotalBytes; record.Refresh();
+                    var queued = _outbox.FirstOrDefault(i => i.Record.Id == record.Id && i.Peer.Id == peer.Id && i.Peer.Protocol == peer.Protocol);
+                    if (queued is not null) await RetireQueueItemAsync(queued);
+                }
                 else if (!record.IsFile && state is "Read" or "Delivered") Receipt(peer.Id, record.Id, state);
             }
             catch (Exception ex) when (Expected(ex)) { break; }
@@ -466,6 +526,7 @@ public sealed partial class LanController : LanObservable, IDisposable
     {
         await _dispatcher.InvokeAsync(() =>
         {
+            if (!Enabled || _disposed) throw new OperationCanceledException("LAN receiving is disabled.");
             Seen(peer);
             if (!Records.Any(r => r.Id == id && r.PeerId == peer.Id && !r.Outgoing && !r.IsFile))
             {
@@ -497,7 +558,7 @@ public sealed partial class LanController : LanObservable, IDisposable
         }
         var unseen = Records.Where(r => !r.Outgoing && r.IsFile && !r.FileNoticeSeen && SelectedMatches(r) && _visibleFiles?.Contains(r) == true).ToArray();
         foreach (var record in unseen) { record.FileNoticeSeen = true; record.Refresh(); }
-        if (unseen.Length > 0) { Changed(nameof(UnseenFiles)); _ = TrySaveJournalAsync(); }
+        if (unseen.Length > 0) { Changed(nameof(UnseenFiles)); Changed(nameof(HasUnseenFiles)); _ = TrySaveJournalAsync(); }
         Changed(nameof(Unread)); ChangedState?.Invoke();
     }
 
@@ -531,6 +592,7 @@ public sealed partial class LanController : LanObservable, IDisposable
                 record = NewRecord(peer, !progress.Incoming); record.Id = id; record.IsFile = true; record.FileName = progress.CurrentFile ?? "接收文件"; AddRecord(record);
             }
             if (record.State == "Completed" && progress.State != "Completed") continue;
+            if (record.State is "SenderCanceled" or "ReceiverCanceled" && progress.State != "Completed") continue;
             var now = DateTimeOffset.UtcNow;
             if (_samples.TryGetValue(id, out var sample) && now > sample.At && progress.Bytes >= sample.Bytes)
             {
@@ -542,20 +604,24 @@ public sealed partial class LanController : LanObservable, IDisposable
             bool wasActive = record.Active;
             record.State = progress.State; record.Bytes = progress.Bytes; record.TotalBytes = progress.TotalBytes; record.Forced = progress.Forced;
             record.CurrentFile = progress.CurrentFile; record.FileBytes = progress.FileBytes; record.FileTotalBytes = progress.FileTotalBytes;
+            // A completed download is a new notice even if its invitation was already viewed.
+            if (!record.Outgoing && record.State == "Completed" && !wasDone) record.FileNoticeSeen = false;
             record.SavedPath = progress.SavedPath ?? record.SavedPath; record.Refresh();
             refreshLists |= wasActive != record.Active;
             if (!record.Active)
             {
                 _samples.Remove(id); _ = TrySaveJournalAsync();
-                if (!record.Outgoing && record.State == "Completed" && !wasDone)
+                if (Enabled && !record.Outgoing && record.State == "Completed" && !wasDone)
                 { LastNotificationPeerId = record.PeerId; Notification?.Invoke("文件已接收", $"{record.PeerName} · {record.FileName}\n{record.SavedPath}"); }
             }
         }
         foreach (var device in Devices) device.Refresh();
         RefreshDeviceView();
         Changed(nameof(CanSend));
+        Changed(nameof(CanSendFiles));
         Changed(nameof(CanSendFolder));
         RefreshTransferViews(refreshLists);
+        PumpFileQueue();
     }
 
     private static LanRecord NewRecord(LanPeer peer, bool outgoing) => new() { PeerId = peer.Id, PeerName = peer.Name, PeerAddress = peer.Address, PeerPort = peer.Port, Protocol = peer.Protocol, Outgoing = outgoing };
@@ -567,13 +633,14 @@ public sealed partial class LanController : LanObservable, IDisposable
         .Select(g => new KeyValuePair<(string Peer, string Kind, string Id), string>(g.Key, g.Last().State)));
     private void QueuePeer(LanPeer peer)
     {
+        if (!Preferences.Enabled || _disposed) return;
         if (_pendingPeers.Count < 256 || _pendingPeers.ContainsKey(peer.Id)) _pendingPeers[peer.Id] = peer;
     }
     private void AddRecord(LanRecord record)
     {
         while (Records.Count >= 2000)
         {
-            var oldest = Records.FirstOrDefault(r => !r.Active);
+            var oldest = Records.FirstOrDefault(r => !r.Active && !_outbox.Any(i => i.Record.Id == r.Id));
             if (oldest is null) throw new InvalidOperationException("同时活动的任务过多。");
             Records.Remove(oldest);
         }

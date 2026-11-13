@@ -30,6 +30,7 @@ public sealed class LanStorage
 {
     private readonly string _preferencesPath;
     private readonly string _historyPath;
+    private readonly string _outboxPath;
     private readonly object _writeLock = new();
     private const int MaxDataBytes = 16 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
@@ -39,6 +40,34 @@ public sealed class LanStorage
     {
         _preferencesPath = Path.Combine(configDirectory, "lan.json");
         _historyPath = Path.Combine(dataDirectory, "lan", "history.json");
+        _outboxPath = Path.Combine(dataDirectory, "lan", "outbox.json");
+    }
+
+    public string OutboxPath => _outboxPath;
+    public List<LanOutboxItem> LoadOutbox()
+    {
+        // Never replay a backup: it may predate a cancellation or network attempt.
+        if (!File.Exists(_outboxPath)) return new();
+        if (new FileInfo(_outboxPath).Length > MaxDataBytes) throw new InvalidDataException("Local file queue exceeds its size limit.");
+        var items = JsonSerializer.Deserialize<List<LanOutboxItem>>(File.ReadAllText(_outboxPath), JsonOptions)
+            ?? throw new InvalidDataException("Invalid local file queue.");
+        ValidateOutbox(items);
+        return items;
+    }
+
+    public void SaveOutbox(IReadOnlyCollection<LanOutboxItem> items)
+    {
+        ValidateOutbox(items);
+        var json = JsonSerializer.Serialize(items, JsonOptions);
+        if (Encoding.UTF8.GetByteCount(json) > MaxDataBytes) throw new InvalidDataException("本机文件队列清单过大，请减少任务或文件数量。");
+        Write(_outboxPath, json);
+    }
+
+    private static void ValidateOutbox(IReadOnlyCollection<LanOutboxItem> items)
+    {
+        if (items.Count > 64 || items.Any(i => i is null) || items.Select(i => i.Record?.Id).Distinct().Count() != items.Count)
+            throw new InvalidDataException("Invalid local file queue size or identity.");
+        foreach (var item in items) item.Validate();
     }
 
     public LanPreferences LoadPreferences()
@@ -113,7 +142,11 @@ public sealed class LanStorage
             var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllText(temp, json);
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    var bytes = Encoding.UTF8.GetBytes(json);
+                    stream.Write(bytes); stream.Flush(true);
+                }
                 if (File.Exists(path)) File.Replace(temp, path, path + ".bak", true);
                 else File.Move(temp, path);
             }

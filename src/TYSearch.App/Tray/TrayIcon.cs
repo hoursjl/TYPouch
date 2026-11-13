@@ -26,27 +26,30 @@ public sealed class TrayIcon : IDisposable
     private NOTIFYICONDATA _data;
     private IntPtr _hwnd;
     private Icon? _trayIcon;
-    private Icon? _blinkIcon;
+    private Icon[]? _attentionIcons;
     private readonly DispatcherTimer _blinkTimer;
-    private bool _attentionFrame;
+    private int _animationIndex;
     private ContextMenu? _menu;
     private MenuItem? _toggleItem;
     private bool _disposed;
+    private bool _suppressNextRelease;
     private int _unread, _pending;
     private Color _accent = Color.FromArgb(10, 132, 255);
 
     public event Action? ToggleRequested;
+    public event Action? OpenRequested;
     public event Action? ExitRequested;
     public event Action? HelpRequested;
     public event Action? SettingsRequested;
     public event Action? NotificationClicked;
     public event Action? LanRequested;
+    public event Action? ScreenshotRequested;
 
     public TrayIcon()
     {
         _blinkTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromMilliseconds(500)
+            Interval = TimeSpan.FromMilliseconds(110)
         };
         _blinkTimer.Tick += OnBlinkTick;
         Instance = this;
@@ -62,7 +65,7 @@ public sealed class TrayIcon : IDisposable
             uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage = WM_APP_MSG,
             hIcon = LoadBrandIcon(),
-            szTip = "TYSearch"
+            szTip = "TYPouch"
         };
         if (!Shell_NotifyIcon(NIM_ADD, ref _data))
         {
@@ -105,7 +108,9 @@ public sealed class TrayIcon : IDisposable
         helpItem.Click += (_, _) => HelpRequested?.Invoke();
         var lanItem = new MenuItem { Header = "局域网消息与文件" };
         lanItem.Click += (_, _) => LanRequested?.Invoke();
-        return new ContextMenu { Items = { _toggleItem, lanItem, settingsItem, helpItem, new Separator(), exitItem } };
+        var screenshotItem = new MenuItem { Header = "截图" };
+        screenshotItem.Click += (_, _) => ScreenshotRequested?.Invoke();
+        return new ContextMenu { Items = { _toggleItem, screenshotItem, lanItem, settingsItem, helpItem, new Separator(), exitItem } };
     }
 
     public void SetUnread(int unread, int pending)
@@ -125,33 +130,51 @@ public sealed class TrayIcon : IDisposable
     private void UpdateGlyph(int unread, int pending, Color accent)
     {
         var next = TrayGlyph.CreateIcon(TargetSize(), unread, pending, accent);
-        Icon? alternate;
+        Icon[]? frames = null;
         try
         {
-            alternate = unread > 0 || pending > 0
-                ? TrayGlyph.CreateIcon(TargetSize(), unread, pending, accent, attentionFrame: true)
-                : null;
+            if (unread > 0 || pending > 0)
+            {
+                frames = new Icon[7];
+                for (int index = 0; index < frames.Length; index++)
+                    frames[index] = TrayGlyph.CreateFrameIcon(TargetSize(), unread, pending, index + 1);
+            }
         }
-        catch { next.Dispose(); throw; }
+        catch
+        {
+            next.Dispose();
+            if (frames is not null) foreach (var frame in frames) frame?.Dispose();
+            throw;
+        }
         var changed = _data; changed.uFlags = NIF_ICON | NIF_TIP; changed.hIcon = next.Handle;
-        changed.szTip = $"TYsearch · 未读消息 {unread} · 未查看文件 {pending}";
-        if (!Shell_NotifyIcon(1, ref changed)) { next.Dispose(); alternate?.Dispose(); return; }
-        var previous = _trayIcon; var previousBlink = _blinkIcon;
-        _trayIcon = next; _blinkIcon = alternate; _attentionFrame = false;
+        changed.szTip = $"TYPouch · 未读消息 {unread} · 未查看文件 {pending}";
+        if (!Shell_NotifyIcon(1, ref changed))
+        {
+            next.Dispose();
+            if (frames is not null) foreach (var frame in frames) frame.Dispose();
+            return;
+        }
+        var previous = _trayIcon; var previousFrames = _attentionIcons;
+        _trayIcon = next; _attentionIcons = frames; _animationIndex = 0;
         _data.hIcon = next.Handle; _data.szTip = changed.szTip;
         _unread = unread; _pending = pending; _accent = accent;
-        _blinkTimer.IsEnabled = alternate is not null;
-        previous?.Dispose(); previousBlink?.Dispose();
+        _blinkTimer.Interval = TimeSpan.FromMilliseconds(110);
+        _blinkTimer.IsEnabled = frames is not null;
+        previous?.Dispose();
+        if (previousFrames is not null) foreach (var frame in previousFrames) frame.Dispose();
     }
 
-    // Swap cached, fully visible frames on the UI thread without removing the tray slot.
+    // Keep the badge fixed while the pouch swings through cached frames.
     private void OnBlinkTick(object? sender, EventArgs e)
     {
-        if (_disposed || _trayIcon is null || _blinkIcon is null) return;
+        if (_disposed || _trayIcon is null || _attentionIcons is null) return;
+        int nextIndex = (_animationIndex + 1) % 8;
         var changed = _data; changed.uFlags = NIF_ICON;
-        changed.hIcon = _attentionFrame ? _trayIcon.Handle : _blinkIcon.Handle;
+        changed.hIcon = nextIndex == 0 ? _trayIcon.Handle : _attentionIcons[nextIndex - 1].Handle;
         if (!Shell_NotifyIcon(1, ref changed)) return;
-        _attentionFrame = !_attentionFrame; _data.hIcon = changed.hIcon;
+        _animationIndex = nextIndex;
+        _data.hIcon = changed.hIcon;
+        _blinkTimer.Interval = TimeSpan.FromMilliseconds(nextIndex == 7 ? 480 : 110);
     }
     private static int TargetSize() => Math.Clamp((int)Math.Round(16d * GetDpiForSystem() / 96), 16, 64);
     private static IntPtr LoadBrandIcon()
@@ -200,9 +223,15 @@ public sealed class TrayIcon : IDisposable
             switch ((int)lParam)
             {
                 case WM_LBUTTONDBLCLK:
+                    // The first release already opened the window; consume the second.
+                    if (Instance is { } doubleClick) doubleClick._suppressNextRelease = true;
+                    return IntPtr.Zero;
                 case WM_LBUTTONUP:
-                    // A badge does not change the ordinary search toggle action.
-                    Instance?.ToggleRequested?.Invoke();
+                    if (Instance is { } tray)
+                    {
+                        if (tray._suppressNextRelease) tray._suppressNextRelease = false;
+                        else tray.OpenRequested?.Invoke();
+                    }
                     return IntPtr.Zero;
                 case 0x0405: // NIN_BALLOONUSERCLICK
                     Instance?.NotificationClicked?.Invoke();
@@ -248,10 +277,10 @@ public sealed class TrayIcon : IDisposable
         Shell_NotifyIcon(NIM_DELETE, ref _data);
         // The Icon object owns the HICON; its Dispose calls DestroyIcon once.
         _trayIcon?.Dispose();
-        _blinkIcon?.Dispose();
+        if (_attentionIcons is not null) foreach (var frame in _attentionIcons) frame.Dispose();
         _data.hIcon = IntPtr.Zero;
         _trayIcon = null;
-        _blinkIcon = null;
+        _attentionIcons = null;
         _menu?.Items.Clear();
         if (_hwnd != IntPtr.Zero)
         {

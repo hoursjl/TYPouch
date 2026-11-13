@@ -1,7 +1,12 @@
 <UserControl x:Class="TYSearch.App.Views.LanPanel"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- FontFamily="{DynamicResource UiFontFamily}" Foreground="{DynamicResource ResultTitleBrush}">
+ FontFamily="{DynamicResource UiFontFamily}" Foreground="{DynamicResource ResultTitleBrush}"
+ AllowDrop="True" PreviewDragEnter="OnDragOver" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop">
+ <UserControl.InputBindings>
+  <KeyBinding Command="ApplicationCommands.Paste" Key="V" Modifiers="Control" />
+  <KeyBinding Command="ApplicationCommands.Paste" Key="Insert" Modifiers="Shift" />
+ </UserControl.InputBindings>
  <UserControl.Resources>
   <BooleanToVisibilityConverter x:Key="BoolVisibility" />
   <Style x:Key="LanListItem" TargetType="ListBoxItem">
@@ -41,7 +46,8 @@
     </WrapPanel>
     <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
      <TextBlock Text="{Binding ServiceText}" Foreground="{DynamicResource ResultPathBrush}" VerticalAlignment="Center" FontSize="11" Margin="5,0" />
-     <Button x:Name="RefreshClientsButton" Content="刷新" Click="OnRefresh" ToolTip="重新发现局域网客户端" />
+     <Button x:Name="LanEnabledButton" Content="{Binding ServiceToggleText}" Click="OnToggleService" ToolTip="关闭后停止发现、监听和收发；已有本机队列保留" />
+     <Button x:Name="RefreshClientsButton" Content="刷新" Click="OnRefresh" IsEnabled="{Binding Running}" ToolTip="重新发现局域网客户端" />
      <Button Content="接收设置" Click="OnReceiveSettings" />
     </WrapPanel>
    </DockPanel>
@@ -65,7 +71,7 @@
      <WrapPanel Grid.Row="2" Margin="4,5"><Button Content="网段管理" Click="OnNetworks" /><Button Content="管理分组" Click="OnGroups" /></WrapPanel>
     </Grid>
    </Border>
-   <Grid Grid.Column="1" AllowDrop="True" PreviewDragOver="OnDragOver" Drop="OnDrop">
+   <Grid Grid.Column="1">
     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
     <StackPanel Margin="12,8,10,6">
      <DockPanel><Button DockPanel.Dock="Right" Content="移动分组" Click="OnMoveGroup" /><TextBlock Text="{Binding SelectedTitle}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" /></DockPanel>
@@ -79,13 +85,20 @@
        <Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource SearchBoxBackgroundBrush}" /><Style.Triggers><DataTrigger Binding="{Binding Outgoing}" Value="True"><Setter Property="Background" Value="{DynamicResource ResultSelectedBrush}" /></DataTrigger></Style.Triggers></Style></Border.Style>
        <StackPanel>
         <TextBlock Text="{Binding Heading}" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" Margin="0,0,0,4" />
-        <TextBlock Text="{Binding Content}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ResultTitleBrush}" />
+        <TextBox Text="{Binding Content, Mode=OneWay}" IsReadOnly="True" IsUndoEnabled="False" AcceptsReturn="True" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ResultTitleBrush}" Background="Transparent" BorderThickness="0" Padding="0" MinHeight="0" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
+         <TextBox.ContextMenu><ContextMenu>
+          <MenuItem Header="复制" Command="ApplicationCommands.Copy" CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+          <MenuItem Header="全选" Command="ApplicationCommands.SelectAll" CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+         </ContextMenu></TextBox.ContextMenu>
+        </TextBox>
         <TextBlock Text="{Binding Details}" Foreground="{DynamicResource ResultMetaBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0" />
         <TextBlock Text="{Binding SpeedText}" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,4,0,0" />
         <WrapPanel>
          <Button Content="打开" Tag="{Binding}" Click="OnOpenFile" Visibility="{Binding CanOpen, Converter={StaticResource BoolVisibility}}" />
          <Button Content="打开文件夹" Tag="{Binding}" Click="OnOpenLocation" Visibility="{Binding CanOpen, Converter={StaticResource BoolVisibility}}" />
+         <Button Content="复制文件" Tag="{Binding}" Click="OnCopyReceivedFile" Visibility="{Binding CanOpen, Converter={StaticResource BoolVisibility}}" ToolTip="复制已接收的文件或文件夹，可在资源管理器中粘贴" />
          <Button Content="再次发送" Tag="{Binding}" Click="OnRetryFile" Visibility="{Binding CanRetry, Converter={StaticResource BoolVisibility}}" />
+         <Button Content="{Binding CancelLabel}" Tag="{Binding}" Click="OnCancelTransfer" Visibility="{Binding CanCancel, Converter={StaticResource BoolVisibility}}" ToolTip="仅移出本机队列，不能撤回对方可能已经收到的内容" />
         </WrapPanel>
        </StackPanel>
       </Border>
@@ -93,19 +106,24 @@
     </ListBox>
     <Border Grid.Row="2" BorderBrush="{DynamicResource SearchBoxBorderBrush}" BorderThickness="1" CornerRadius="8" Margin="10,6,10,8" Padding="8,6">
      <StackPanel>
-      <TextBox x:Name="MessageInput" Height="68" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxLength="8000" PreviewKeyDown="OnMessageKeyDown" ToolTip="Enter发送消息，Shift+Enter换行。拖入或粘贴文件立即发起独立文件邀请。" />
+      <TextBox x:Name="MessageInput" Height="68" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxLength="8000" PreviewKeyDown="OnMessageKeyDown" ToolTip="Enter发送消息，Shift+Enter换行。拖入或粘贴文件独立发送；对方离线时在本机排队。" />
       <DockPanel Margin="0,5,0,0">
        <Button x:Name="SendButton" DockPanel.Dock="Right" Content="发送消息" Click="OnSend" IsEnabled="{Binding CanSend}" />
-       <WrapPanel><Button Content="文件" Click="OnPickFiles" IsEnabled="{Binding CanSend}" /><Button Content="文件夹" Click="OnPickFolder" IsEnabled="{Binding CanSendFolder}" ToolTipService.ShowOnDisabled="True" ToolTip="文件夹传输需对方使用 TYsearch；第三方互通支持普通文件" /></WrapPanel>
+       <WrapPanel><Button Content="文件" Click="OnPickFiles" IsEnabled="{Binding CanSendFiles}" /><Button Content="文件夹" Click="OnPickFolder" IsEnabled="{Binding CanSendFolder}" ToolTipService.ShowOnDisabled="True" ToolTip="文件夹传输需对方使用 TYPouch；第三方互通支持普通文件" /></WrapPanel>
       </DockPanel>
+      <TextBlock x:Name="ClipboardNotice" Visibility="Collapsed" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ResultMetaBrush}" Margin="2,5,2,0" />
      </StackPanel>
     </Border>
    </Grid>
    <GridSplitter Grid.Column="2" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="{DynamicResource WindowBorderBrush}" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
-   <Border Grid.Column="3" BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="1,0,0,0" AllowDrop="True" PreviewDragOver="OnDragOver" Drop="OnDrop">
+   <Border Grid.Column="3" BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="1,0,0,0">
     <Grid Margin="7,8,7,6">
      <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-     <StackPanel Margin="4,0,4,8"><TextBlock Text="文件传输" FontWeight="SemiBold" FontSize="13" /><TextBlock Text="拖入即发起邀请，与消息独立" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" Margin="0,4,0,0" /></StackPanel>
+     <StackPanel Margin="4,0,4,8"><TextBlock Text="文件传输" FontWeight="SemiBold" FontSize="13" /><TextBlock Text="拖入独立发送，离线时本机排队" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" Margin="0,4,0,0" />
+      <Border x:Name="NewFilesNotice" Background="{DynamicResource ResultSelectedBrush}" CornerRadius="6" Padding="7" Margin="0,5,0,0" Visibility="{Binding HasUnseenFiles, Converter={StaticResource BoolVisibility}}">
+       <StackPanel><TextBlock Text="{Binding UnseenFiles, StringFormat=新文件 · {0} 项待查看}" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" /><Button Content="查看新文件" Click="OnShowNewFiles" /></StackPanel>
+      </Border>
+     </StackPanel>
      <ListBox x:Name="TransferList" Grid.Row="1" ItemsSource="{Binding TasksView}" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.ScrollChanged="OnTransferScroll">
       <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource LanListItem}"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="0" /><Setter Property="Focusable" Value="False" /></Style></ListBox.ItemContainerStyle>
       <ListBox.ItemTemplate><DataTemplate>
@@ -121,7 +139,7 @@
          </WrapPanel>
          <WrapPanel>
           <Button Content="主动发送" Tag="{Binding}" Click="OnForceTransfer" Visibility="{Binding CanActivate, Converter={StaticResource BoolVisibility}}" ToolTip="免接收确认，保存到对方预设目录" />
-          <Button Content="取消" Tag="{Binding}" Click="OnCancelTransfer" Visibility="{Binding CanCancel, Converter={StaticResource BoolVisibility}}" />
+          <Button Content="{Binding CancelLabel}" Tag="{Binding}" Click="OnCancelTransfer" Visibility="{Binding CanCancel, Converter={StaticResource BoolVisibility}}" ToolTip="待确认项仅移出本机队列，不能撤回对方可能已经收到的内容" />
          </WrapPanel>
         </StackPanel>
        </Border>

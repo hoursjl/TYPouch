@@ -16,7 +16,7 @@ public sealed class LanFileConflictWindow : Window
     private readonly CheckBox _apply;
     public LanFileConflictWindow(Window? owner, TransferOffer offer, string directory, string? name)
     {
-        Title = "TYsearch · 接收文件冲突"; Width = 550; Height = 410; MinWidth = 440; MinHeight = 340;
+        Title = "TYPouch · 接收文件冲突"; Width = 550; Height = 410; MinWidth = 440; MinHeight = 340;
         ShowInTaskbar = false; WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
         if (owner is not null) Owner = owner;
         SetResourceReference(BackgroundProperty, "WindowBackgroundBrush"); SetResourceReference(ForegroundProperty, "ResultTitleBrush"); SetResourceReference(FontFamilyProperty, "UiFontFamily");

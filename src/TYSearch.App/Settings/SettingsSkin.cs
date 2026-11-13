@@ -14,7 +14,7 @@ internal static class SettingsSkin
     {
         if (!BuiltInIds.Contains(id)) throw new ArgumentException("未知的内置皮肤。");
         var name = char.ToUpperInvariant(id[0]) + id[1..];
-        return new ResourceDictionary { Source = new Uri($"/TYSearch;component/Themes/{name}.xaml", UriKind.Relative) };
+        return new ResourceDictionary { Source = new Uri($"/TYPouch;component/Themes/{name}.xaml", UriKind.Relative) };
     }
 
     private static (SkinLoadResult Result, string Json) ReadValidated(string path, string? expectedId)

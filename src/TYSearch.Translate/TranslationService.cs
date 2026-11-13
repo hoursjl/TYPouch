@@ -8,6 +8,7 @@ public sealed class TranslationService : IDisposable
     private readonly ITranslator _offline;
     public ModelManager Models { get; }
     public event Action<TranslationChannel, long, bool>? Completed;
+    public event Action<TranslationResult>? Finished;
     public TranslationService(ModelManager? models = null, ITranslator? offline = null)
     {
         Models = models ?? new ModelManager();
@@ -33,6 +34,12 @@ public sealed class TranslationService : IDisposable
                 : Failed("尚未安装离线模型及运行库，请在设置中下载或离线导入。");
         }
         catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // Access failures must still reach the normal bounded diagnostic observers.
+            result = Failed("本地模型或运行库访问被拒绝，请检查文件权限或重新导入。")
+                with { Channel = _offline.Channel, WorkerError = TranslationWorkerError.Access };
+        }
         catch (Exception ex) when (ex is IOException or InvalidOperationException)
         {
             result = Failed("本地翻译引擎暂时不可用，请在设置中检查模型。");
@@ -40,6 +47,7 @@ public sealed class TranslationService : IDisposable
         // An engine may ignore cancellation; never publish its late completion.
         cancellationToken.ThrowIfCancellationRequested();
         result = result with { ElapsedMs = clock.ElapsedMilliseconds };
+        Finished?.Invoke(result);
         Completed?.Invoke(result.Channel, result.ElapsedMs, result.Ok);
         return result;
     }

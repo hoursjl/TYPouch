@@ -19,7 +19,60 @@ def deny_network(event, arguments):
 sys.addaudithook(deny_network)
 
 
+def prepare_cpp_runtime():
+    if os.name != "nt":
+        return None
+    import ctypes
+    import hashlib
+    import tempfile
+
+    runtime = pathlib.Path(sys.executable).resolve().parent
+    source = runtime / "numpy.libs/msvcp140-263139962577ecda4cd9469ca360a746.dll"
+    if not source.is_file():
+        return None
+    digest = "a4c2229bdc2a2a630acdc095b4d86008e5c3e3bc7773174354f3da4f5beb9cde"
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ImportError("Private C++ runtime checksum mismatch")
+    def valid(target):
+        return target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest
+
+    def publish(cache):
+        target = cache / "msvcp140.dll"
+        if not valid(target):
+            cache.mkdir(parents=True, exist_ok=True)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=cache, prefix=".pending-", delete=False) as pending:
+                    temporary = pathlib.Path(pending.name)
+                    pending.write(data)
+                try:
+                    os.replace(temporary, target)
+                except PermissionError:
+                    # A concurrent worker may have published and loaded the same DLL.
+                    if not valid(target):
+                        raise
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+        if not valid(target):
+            raise ImportError("Private C++ runtime checksum mismatch")
+        return target
+
+    # Read-only deployments use a private user cache, never an unchecked system DLL.
+    try:
+        target = publish(runtime.parent / ".native-runtime" / digest)
+    except OSError:
+        local = pathlib.Path(os.environ.get("LOCALAPPDATA", ""))
+        if not local.is_absolute():
+            local = pathlib.Path(tempfile.gettempdir())
+        target = publish(local / "TYsearch" / "native-runtime" / digest)
+    # Load before CTranslate2/SentencePiece so a legacy system MSVCP is not selected.
+    return ctypes.WinDLL(str(target))
+
+
 def convert(source, output):
+    cpp_runtime = prepare_cpp_runtime()
     import ctranslate2
     import shutil
     source, output = pathlib.Path(source), pathlib.Path(output)
@@ -44,9 +97,12 @@ def convert(source, output):
 
 
 def translate(directory):
+    cpp_runtime = prepare_cpp_runtime()
     import ctranslate2
     import sentencepiece as spm
-    directory = pathlib.Path(directory)
+    # Native tokenizer/model readers on Windows cannot open every Unicode absolute path.
+    os.chdir(pathlib.Path(directory).resolve())
+    directory = pathlib.Path(".")
     metadata = json.loads((directory / "model.json").read_text(encoding="utf-8-sig"))
     request = json.loads(sys.stdin.readline())
     text = request["text"]
