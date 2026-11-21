@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>TYPouch.App</RootNamespace>
+    <AssemblyName>TYPouch</AssemblyName>
+    <Product>TYPouch</Product>
+    <Title>TYPouch</Title>
+    <TestVersion>0.3.11</TestVersion>
+    <StableVersion>1.0.8</StableVersion>
+    <ReleaseChannel>Stable</ReleaseChannel>
+    <Version>1.0.8</Version>
+    <FileVersion>1.0.8.0</FileVersion>
+    <AssemblyVersion>1.0.8.0</AssemblyVersion>
+    <InformationalVersion>1.0.8</InformationalVersion>
+    <ReleaseDate>2026-11-21</ReleaseDate>
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="ReleaseDate" Value="$(ReleaseDate)" />
+    <AssemblyMetadata Include="ReleaseChannel" Value="$(ReleaseChannel)" />
+    <Resource Include="Assets\AppIcon.ico" />
+    <Resource Include="Assets\TrayIcon.ico" />
+    <EmbeddedResource Include="Assets\PouchFrames.png" />
+    <Resource Include="Assets\SearchEngines\*.ico" />
+    <Content Include="Runtime\ocr_worker.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Runtime\ocr_rapid_worker.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Runtime\ocr_wx_worker.py;Runtime\ocr_wx_bridge.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\USER_GUIDE.md" Link="USER_GUIDE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\vendor\Everything\Everything.exe;..\..\vendor\Everything\Everything.lng;..\..\vendor\Everything\License.txt;..\..\vendor\Everything\Everything-Setup.exe" Link="engine\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Drawing.Common" Version="8.0.6" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TYPouch.Core\TYPouch.Core.csproj" />
+    <ProjectReference Include="..\TYPouch.Index.Everything\TYPouch.Index.Everything.csproj" />
+    <ProjectReference Include="..\TYPouch.Web\TYPouch.Web.csproj" />
+    <ProjectReference Include="..\TYPouch.Commands\TYPouch.Commands.csproj" />
+    <ProjectReference Include="..\TYPouch.Translate\TYPouch.Translate.csproj" />
+    <ProjectReference Include="..\TYPouch.FlyingMouse.Core\TYPouch.FlyingMouse.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ControllerHarness" />
+  </ItemGroup>
+</Project>
+
+

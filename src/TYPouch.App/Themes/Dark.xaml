@@ -1,0 +1,37 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+
+    <!-- Dark: Apple-style graphite navy, elevated surfaces with system blue accent -->
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#1C2433" />
+    <SolidColorBrush x:Key="WindowBorderBrush" Color="#33405A" />
+    <SolidColorBrush x:Key="SearchBoxBackgroundBrush" Color="#26314A" />
+    <SolidColorBrush x:Key="SearchBoxBorderBrush" Color="#3A4763" />
+    <SolidColorBrush x:Key="SearchBoxBorderFocusedBrush" Color="#4C95FF" />
+    <SolidColorBrush x:Key="SearchBoxTextBrush" Color="#ECEEF2" />
+    <SolidColorBrush x:Key="PlaceholderBrush" Color="#8A93A6" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#4C95FF" />
+    <SolidColorBrush x:Key="ModeTabActiveTextBrush" Color="#4C95FF" />
+    <SolidColorBrush x:Key="ModeTabInactiveTextBrush" Color="#8A93A6" />
+    <SolidColorBrush x:Key="ResultBackgroundBrush" Color="#1C2433" />
+    <SolidColorBrush x:Key="ResultHoverBrush" Color="#232E45" />
+    <SolidColorBrush x:Key="ResultSelectedBrush" Color="#2C3C5C" />
+    <SolidColorBrush x:Key="ResultTitleBrush" Color="#ECEEF2" />
+    <SolidColorBrush x:Key="ResultPathBrush" Color="#9AA4B8" />
+    <SolidColorBrush x:Key="ResultMetaBrush" Color="#7E889C" />
+    <SolidColorBrush x:Key="KeywordHighlightBrush" Color="#4C95FF" />
+    <SolidColorBrush x:Key="StatusBarBackgroundBrush" Color="#202A3D" />
+    <SolidColorBrush x:Key="StatusBarTextBrush" Color="#8A93A6" />
+    <SolidColorBrush x:Key="ScrollbarThumbBrush" Color="#46536E" />
+
+    <CornerRadius x:Key="WindowCornerRadius">14</CornerRadius>
+    <CornerRadius x:Key="SearchBoxCornerRadius">10</CornerRadius>
+    <sys:Double x:Key="RowHeightValue">38</sys:Double>
+    <sys:Double x:Key="WindowOpacityValue">0.98</sys:Double>
+
+    <FontFamily x:Key="UiFontFamily">Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI</FontFamily>
+    <FontFamily x:Key="MonoFontFamily">Cascadia Code, Consolas</FontFamily>
+    <sys:Double x:Key="BaseFontSize">13</sys:Double>
+
+</ResourceDictionary>

@@ -1,6 +1,6 @@
-﻿<#
+<#
 .SYNOPSIS
-Build an unpacked test directory and a versioned offline Windows installer.
+Build a versioned unpacked distribution and offline Windows installer.
 .PARAMETER ModelDirectory
 Local root containing runtime, opus-mt-en-zh and opus-mt-zh-en model packs.
 Use only officially tested packs supplied by the maintainer. Every declared file
@@ -12,6 +12,8 @@ param(
     [string]$WorkDirectory,
     [string]$ModelDirectory,
     [string]$OcrDirectory,
+    [ValidateSet('Test', 'Stable')]
+    [string]$Channel = 'Stable',
     [ValidateSet('Full', 'Light', 'Both')]
     [string]$Variant = 'Full',
     [ValidateSet('Unpacked', 'Installer', 'All')]
@@ -29,7 +31,7 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $OutputDirectory = Join-Pa
 if ([string]::IsNullOrWhiteSpace($WorkDirectory)) { $WorkDirectory = Join-Path $repoRoot 'third-party-tests-temp\pkg' }
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
 $workRoot = [IO.Path]::GetFullPath($WorkDirectory)
-$project = Join-Path $repoRoot 'src\TYSearch.App\TYSearch.App.csproj'
+$project = Join-Path $repoRoot 'src\TYPouch.App\TYPouch.App.csproj'
 $productNotices = Join-Path $repoRoot 'THIRD-PARTY-NOTICES.txt'
 $changeLog = Join-Path $repoRoot 'CHANGELOG.md'
 $userGuide = Join-Path $repoRoot 'USER_GUIDE.md'
@@ -183,8 +185,31 @@ if (-not (Test-Path -LiteralPath $userGuide -PathType Leaf)) { throw 'Missing US
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw '.NET 8 SDK is required.' }
 if ($Variant -ne 'Light' -and [string]::IsNullOrWhiteSpace($ModelDirectory)) { throw 'ModelDirectory is required for Full distributions.' }
 [xml]$projectXml = [IO.File]::ReadAllText($project)
-$version = [string]$projectXml.Project.PropertyGroup.Version
+$previousVersion = $projectXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+$versionProperty = if ($Channel -eq 'Stable') { 'StableVersion' } else { 'TestVersion' }
+$version = ([version]$projectXml.SelectSingleNode("/Project/PropertyGroup/$versionProperty").InnerText).ToString(3)
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'App project Version must be major.minor.patch.' }
+# Full and Light from one invocation share a version; a later package never reuses it.
+$projectText = [IO.File]::ReadAllText($project)
+$values = @{ Version = $version; FileVersion = "$version.0"; AssemblyVersion = "$version.0";
+    InformationalVersion = $version; ReleaseChannel = $Channel; ReleaseDate = (Get-Date -Format 'yyyy-MM-dd') }
+$values[$versionProperty] = $version
+foreach ($key in $values.Keys) { $projectText = [regex]::Replace($projectText, "<$key>[^<]*</$key>", "<$key>$($values[$key])</$key>") }
+if ($projectText -cne [IO.File]::ReadAllText($project)) { [IO.File]::WriteAllText($project, $projectText, [Text.UTF8Encoding]::new($false)) }
+if ($version -ne $previousVersion) {
+    foreach ($document in @($userGuide, (Join-Path $repoRoot 'README.md'))) {
+        $content = [IO.File]::ReadAllText($document).Replace($previousVersion, $version)
+        [IO.File]::WriteAllText($document, $content, [Text.UTF8Encoding]::new($false))
+    }
+}
+$notes = [IO.File]::ReadAllText($changeLog)
+if ($notes -notmatch ('(?m)^## ' + [regex]::Escape($version) + ' ')) {
+    $label = if ($Channel -eq 'Stable') { '正式版' } else { '测试版' }
+    $entry = "## $version — $($values.ReleaseDate)（$label）`r`n`r`n- 本次构建沿用下方已记录的功能和修复；详细修改见后续条目。`r`n`r`n"
+    $notes = $notes.Insert($notes.IndexOf('## '), $entry)
+    [IO.File]::WriteAllText($changeLog, $notes, [Text.UTF8Encoding]::new($false))
+}
+Write-Output "CHANNEL=$Channel VERSION=$version"
 if ([IO.File]::ReadAllText($userGuide) -notmatch ('(?m)^适用版本：\s*' + [regex]::Escape($version) + '\s*$')) {
     throw 'USER_GUIDE.md must be reviewed and updated to the current app version before packaging.'
 }
@@ -247,6 +272,7 @@ New-Item -ItemType Directory -Path $stage, $payload, $outputRoot -Force | Out-Nu
 $publishLog = Join-Path $stage 'publish.log'
 Write-Output "STAGE=publish RID=win-x64 SELF_CONTAINED=true WORK=$stage"
 Write-Output "PUBLISH_LOG=$publishLog"
+Write-Output 'DIAGNOSTICS=Runtime switch; concise by default'
 
 $publishArgs = @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
     '--artifacts-path', (Join-Path $stage 'build'), '-o', $publish, '--nologo',
@@ -256,7 +282,7 @@ $publishArgs = @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-
 & dotnet @publishArgs 2>&1 | Tee-Object -FilePath $publishLog | ForEach-Object { Write-Output $_ }
 if ($LASTEXITCODE -ne 0) { throw "Publish failed ($LASTEXITCODE). Log: $publishLog" }
 foreach ($required in @('TYPouch.exe', 'TYPouch.dll', 'TYPouch.deps.json', 'TYPouch.runtimeconfig.json',
-        'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'PresentationFramework.dll', 'USER_GUIDE.md', 'CHANGELOG.md')) {
+        'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'PresentationFramework.dll', 'USER_GUIDE.md', 'CHANGELOG.md', 'Resources\CMUdict-LICENSE.txt')) {
     if (-not (Test-Path -LiteralPath (Join-Path $publish $required) -PathType Leaf)) {
         throw "Self-contained publish is incomplete: $required"
     }
@@ -271,6 +297,7 @@ foreach ($file in Get-ChildItem -LiteralPath $publish -File -Recurse) {
         $relative -match '^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*\\[^\\]+\.resources\.dll$' -or
         $relative -in @('TYPouch.exe', 'TYPouch.deps.json', 'TYPouch.runtimeconfig.json',
             'TYPouch.dll.config', 'LICENSE.txt', 'ThirdPartyNotices.txt', 'CHANGELOG.md', 'USER_GUIDE.md',
+            'Resources\CMUdict-LICENSE.txt',
             'Runtime\translate_worker.py', 'Runtime\catalog.json', 'Runtime\ocr_worker.ps1',
             'Runtime\ocr_rapid_worker.py', 'Runtime\ocr_wx_worker.py', 'Runtime\ocr_wx_bridge.py')
     if (-not $include) { continue }
@@ -280,13 +307,22 @@ foreach ($file in Get-ChildItem -LiteralPath $publish -File -Recurse) {
 }
 
 # Keep old shortcuts working with the new apphost and unchanged single-instance identity.
-Copy-Item -LiteralPath (Join-Path $payload 'TYPouch.exe') -Destination (Join-Path $payload 'TYSearch.exe')
 
 # Product notices live at the source root; include this exact file independently of publish content.
 Copy-Item -LiteralPath $productNotices -Destination (Join-Path $payload 'THIRD-PARTY-NOTICES.txt')
 
+# Screenshot OCR accepts PNG only; exclude unused video and AVIF codecs after input validation.
+$ocrExcluded = @('site/cv2/opencv_videoio_ffmpeg4110_64.dll',
+    'site/PIL/_avif.cp312-win_amd64.pyd', 'site/PIL/AvifImagePlugin.py')
+$ocrPayloadEntries = @($ocrMetadata.files | Where-Object { $_.path.Replace('\', '/') -notin $ocrExcluded })
+[long]$ocrExcludedBytes = 0
+foreach ($entry in $ocrMetadata.files) {
+    if ($entry.path.Replace('\', '/') -in $ocrExcluded) { $ocrExcludedBytes += $entry.bytes }
+}
+$ocrMetadata.files = $ocrPayloadEntries
+$ocrManifestBytes = [Text.UTF8Encoding]::new($false).GetBytes(($ocrMetadata | ConvertTo-Json -Depth 12))
 # Both OCR backends share one pinned Python runtime; translation remains independent.
-Write-Output "STAGE=copy-ocr FILES=$($ocrMetadata.files.Count)"
+Write-Output "STAGE=copy-ocr FILES=$($ocrMetadata.files.Count) EXCLUDED_BYTES=$ocrExcludedBytes"
 $ocrDestinationRoot = Join-Path $payload 'Runtime\Ocr'
 foreach ($entry in $ocrMetadata.files) {
     $source = Get-SafeModelFile $ocrRoot $entry.path
@@ -350,7 +386,8 @@ foreach ($packageVariant in $variants) {
         if (Test-Path -LiteralPath (Join-Path $payload 'data\models')) { throw 'Light payload must not contain translation model data.' }
     }
     $portableNotes = @"
-TYPouch $packageVariant unpacked development/test distribution
+TYPouch $version $packageVariant unpacked distribution ($Channel)
+Diagnostic logging: concise by default; enable detailed debug logging in Settings > General > Diagnostic logs.
 
 Start TYPouch.exe from a writable folder. No .NET installation is required.
 $translationNote
@@ -385,11 +422,32 @@ SHA256SUMS.txt covers the original payload, excluding this manifest itself.
         foreach ($entry in Get-ChildItem -LiteralPath $payload -Force) {
             Copy-Item -LiteralPath $entry.FullName -Destination $pending -Recurse
         }
-        if (Test-Path -LiteralPath $unpacked) {
-            Assert-NoReparsePath $unpacked
-            Move-Item -LiteralPath $unpacked -Destination ($unpacked + '.previous-' + [Guid]::NewGuid().ToString('N'))
+        $previous = $null
+        try {
+            if (Test-Path -LiteralPath $unpacked) {
+                Assert-NoReparsePath $unpacked
+                $backup = $unpacked + '.previous-' + [Guid]::NewGuid().ToString('N')
+                Move-Item -LiteralPath $unpacked -Destination $backup
+                $previous = $backup
+            }
+            Move-Item -LiteralPath $pending -Destination $unpacked
+        } catch {
+            if ($previous -and -not (Test-Path -LiteralPath $unpacked)) {
+                Move-Item -LiteralPath $previous -Destination $unpacked
+            }
+            throw
         }
-        Move-Item -LiteralPath $pending -Destination $unpacked
+        if ($previous) {
+            $resolved = (Resolve-Path -LiteralPath $previous).ProviderPath
+            if (-not (Test-Within $resolved $outputRoot) -or $resolved -ne $previous) {
+                throw 'Refusing to delete a directory outside the packaging output.'
+            }
+            Assert-NoReparsePath $resolved
+            if (Get-ChildItem -LiteralPath $resolved -Force -Recurse -Attributes ReparsePoint) {
+                throw 'Refusing to delete an unpacked directory containing a reparse point.'
+            }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
         Write-Output "STAGE=unpacked-complete VARIANT=$packageVariant DIRECTORY=$unpacked VERSION=$version"
     }
     if ($Format -ne 'Unpacked') {
@@ -400,7 +458,7 @@ SHA256SUMS.txt covers the original payload, excluding this manifest itself.
         $includedPacks = @()
         if ($packageVariant -eq 'Full') { $includedPacks = $modelPacks }
         Write-ModelFilesInclude $includedPacks $payload $modelInclude
-        $compilerArgs = @('/Qp', "/DAppVersion=$version", "/DPackageVariant=$packageVariant", "/DModelFilesInclude=$modelInclude",
+        $compilerArgs = @('/Qp', "/DAppVersion=$version", "/DReleaseChannel=$Channel", "/DPackageVariant=$packageVariant", "/DModelFilesInclude=$modelInclude",
             "/DPayloadDirectory=$payload", "/DOutputDirectory=$compilerOutput", $installerScript)
         & $CompilerPath @compilerArgs 2>&1 | Tee-Object -FilePath (Join-Path $stage ("installer-" + $packageVariant + '.log')) | ForEach-Object { Write-Output $_ }
         if ($LASTEXITCODE -ne 0) { throw "Installer compile failed ($LASTEXITCODE). Work: $stage" }
@@ -415,6 +473,9 @@ SHA256SUMS.txt covers the original payload, excluding this manifest itself.
         [IO.File]::WriteAllText(($destination + '.sha256'), "$digest  $installerName`n", $utf8)
         Write-Output "STAGE=installer-complete VARIANT=$packageVariant EXE=$destination VERSION=$version BYTES=$((Get-Item -LiteralPath $destination).Length) SHA256=$digest"
     }
+}
+if ($Channel -eq 'Stable' -and $Format -ne 'Unpacked') {
+    & (Join-Path $repoRoot 'installer/Export-ReleaseHistory.ps1') -ChangeLog $changeLog -OutputDirectory $outputRoot -Version $version
 }
 if (-not $KeepWork) {
     $resolvedStage = [IO.Path]::GetFullPath($stage)

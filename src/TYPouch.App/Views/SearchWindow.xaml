@@ -1,0 +1,465 @@
+<Window x:Class="TYPouch.App.Views.SearchWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:search="clr-namespace:TYPouch.App.Search"
+        xmlns:views="clr-namespace:TYPouch.App.Views"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        WindowStartupLocation="Manual"
+        FontFamily="{DynamicResource UiFontFamily}"
+        FontSize="{DynamicResource BaseFontSize}"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="ClearType"
+        Icon="pack://application:,,,/TYPouch;component/Assets/AppIcon.ico"
+        PreviewKeyDown="OnPreviewKeyDown"
+        Deactivated="OnDeactivated">
+
+    <Window.Resources>
+        <Style x:Key="ModeButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /><Setter Property="Padding" Value="12,5" /><Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}"><ContentPresenter /></Border></ControlTemplate></Setter.Value></Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+    <Border Margin="14"
+            Background="{DynamicResource WindowBackgroundBrush}"
+            BorderBrush="{DynamicResource WindowBorderBrush}"
+            BorderThickness="1"
+            CornerRadius="{DynamicResource WindowCornerRadius}">
+        <Border.Effect>
+            <DropShadowEffect Color="#1F000000" BlurRadius="28" ShadowDepth="6" Direction="270" Opacity="0.85" />
+        </Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- The search input uses Tab for Local/Web; LAN remains a mouse entry. -->
+            <Grid Grid.Row="0" Margin="20,16,20,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Border HorizontalAlignment="Left"
+                        Background="{DynamicResource SearchBoxBackgroundBrush}"
+                        CornerRadius="9"
+                        Padding="4">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="LocalTab" Content="本地搜索" Style="{StaticResource ModeButton}" Click="OnLocalMode" Foreground="{DynamicResource ModeTabActiveTextBrush}" FontWeight="SemiBold" />
+                        <Button x:Name="WebTab" Content="网络搜索" Style="{StaticResource ModeButton}" Click="OnWebMode" Foreground="{DynamicResource ModeTabInactiveTextBrush}" />
+                        <Button x:Name="LanTab" Style="{StaticResource ModeButton}" Click="OnLanMode" Foreground="{DynamicResource ModeTabInactiveTextBrush}">
+                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                          <TextBlock Text="文件传输" />
+                          <Border x:Name="LanUnreadBadge" Background="#E33448" CornerRadius="10" MinWidth="20" Height="20" Padding="5,0" Margin="6,-2,0,-2" Visibility="Collapsed" ToolTip="未读消息">
+                           <TextBlock x:Name="LanUnreadCount" Foreground="White" FontWeight="Bold" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                          </Border>
+                          <TextBlock x:Name="LanPendingHint" Foreground="{DynamicResource ResultMetaBrush}" FontSize="10" Margin="6,0,0,0" Visibility="Collapsed" />
+                         </StackPanel>
+                        </Button>
+                        <Button Content="飞鼠" Style="{StaticResource ModeButton}" Click="OnFlyingMouse"
+                                ToolTip="局域网多电脑键鼠操控" AutomationProperties.Name="飞鼠" Foreground="{DynamicResource ModeTabInactiveTextBrush}" />
+                    </StackPanel>
+                </Border>
+                <!-- Keep the communication header movable without intercepting its controls. -->
+                <Thumb x:Name="LanMoveHandle" Grid.Column="1" Visibility="Collapsed"
+                       Cursor="SizeAll" ToolTip="拖动窗口" DragDelta="OnLanMoveDelta">
+                    <Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="Transparent" /></ControlTemplate></Thumb.Template>
+                </Thumb>
+                <StackPanel x:Name="LocalMatchOptions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0">
+                    <CheckBox x:Name="MatchCaseCheck" Content="区分大小写" IsChecked="False" Margin="0,0,18,0"
+                              Foreground="{DynamicResource ResultPathBrush}" Checked="OnMatchOptionsChanged" Unchecked="OnMatchOptionsChanged" />
+                    <CheckBox x:Name="MatchFullNameCheck" Content="全字符匹配" IsChecked="False"
+                              ToolTip="文件或文件夹名称必须完整一致，包含扩展名" Foreground="{DynamicResource ResultPathBrush}"
+                              Checked="OnMatchOptionsChanged" Unchecked="OnMatchOptionsChanged" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="&#xE722;" FontFamily="Segoe MDL2 Assets" Width="28" Height="28" ToolTip="截图" AutomationProperties.Name="截图"
+                        Click="OnScreenshot" Foreground="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0"/>
+                <Button Content="?" Width="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"
+                        ToolTip="使用帮助（F1）" Click="OnOpenHelp" Foreground="{DynamicResource AccentBrush}"
+                        Background="Transparent" BorderThickness="0" FontWeight="SemiBold" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Search field with leading magnifier glyph and placeholder -->
+            <Border Grid.Row="1" Margin="20,14,20,12"
+                    Background="{DynamicResource SearchBoxBackgroundBrush}"
+                    BorderBrush="{DynamicResource SearchBoxBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource SearchBoxCornerRadius}">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=QueryBox}" Value="True">
+                                <Setter Property="BorderBrush" Value="{DynamicResource SearchBoxBorderFocusedBrush}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets"
+                               FontSize="15" Margin="14,0,8,0"
+                               Foreground="{DynamicResource ResultMetaBrush}"
+                               VerticalAlignment="Center" />
+                    <Grid Grid.Column="1" Margin="0,0,12,0">
+                        <TextBlock x:Name="PlaceholderText" Text="搜索本机文件或文件夹"
+                                   Foreground="{DynamicResource PlaceholderBrush}"
+                                   VerticalAlignment="Center" IsHitTestVisible="False" />
+                        <TextBox x:Name="QueryBox" BorderThickness="0" Background="Transparent"
+                                 Foreground="{DynamicResource SearchBoxTextBrush}"
+                                 CaretBrush="{DynamicResource AccentBrush}"
+                                 FontSize="16" Padding="0,9" VerticalContentAlignment="Center" />
+                    </Grid>
+                    <Border x:Name="EngineIndicator" Grid.Column="2" Visibility="Collapsed"
+                            Background="{DynamicResource ResultSelectedBrush}"
+                            CornerRadius="8" Padding="9,4" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Image x:Name="EngineIndicatorIcon" Width="18" Height="18" Margin="0,0,6,0" />
+                            <TextBlock x:Name="EngineIndicatorText" Text="必应"
+                                       Foreground="{DynamicResource AccentBrush}"
+                                       FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <Grid x:Name="ResultsHost" Grid.Row="2" MinHeight="0" Margin="14,0,14,8"
+                  Background="{DynamicResource ResultBackgroundBrush}">
+                <ListBox x:Name="ResultList"
+                         BorderThickness="0"
+                         Background="Transparent"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         VirtualizingStackPanel.IsVirtualizing="True"
+                         VirtualizingStackPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.ScrollChanged="OnResultScrollChanged"
+                         MouseDoubleClick="OnResultDoubleClick"
+                         PreviewMouseLeftButtonUp="OnResultSingleClick"
+                         PreviewMouseRightButtonDown="OnResultRightButtonDown"
+                         ContextMenuOpening="OnResultContextMenuOpening">
+                    <ListBox.ContextMenu>
+                        <ContextMenu x:Name="ResultContextMenu">
+                            <MenuItem Header="打开" Tag="open" Click="OnFileMenuAction" />
+                            <MenuItem Header="打开所在文件夹" Tag="reveal" Click="OnFileMenuAction" />
+                            <Separator />
+                            <MenuItem Header="复制完整路径" Tag="path" Click="OnFileMenuAction" />
+                            <MenuItem Header="复制" Tag="copy" Click="OnFileMenuAction" />
+                            <MenuItem Header="移动到…" Tag="move" Click="OnFileMenuAction" />
+                            <Separator />
+                            <MenuItem Header="删除（移到回收站）" Tag="delete" Click="OnFileMenuAction" />
+                        </ContextMenu>
+                    </ListBox.ContextMenu>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="Margin" Value="6,1" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border Background="{TemplateBinding Background}"
+                                                CornerRadius="8"
+                                                MinHeight="{DynamicResource RowHeightValue}"
+                                                Padding="10,5">
+                                            <ContentPresenter VerticalAlignment="Center" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                            <Style.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource ResultHoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource ResultSelectedBrush}" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="26" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <search:SearchResultIcon Grid.Column="0" Width="24" Height="24" VerticalAlignment="Center"
+                                                         Result="{Binding}" />
+                                <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource ResultTitleBrush}" />
+                                    <TextBlock Text="{Binding Directory}" TextTrimming="CharacterEllipsis"
+                                               FontSize="11" Margin="0,2,0,0"
+                                               Foreground="{DynamicResource ResultPathBrush}" />
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock x:Name="EmptyHint" Margin="0,28,0,0"
+                           HorizontalAlignment="Center" VerticalAlignment="Top"
+                           Foreground="{DynamicResource ResultMetaBrush}"
+                           Text="输入关键字开始本地搜索" />
+
+                <!-- Web mode: engine list; Ctrl+1..9 jumps directly, Enter searches -->
+                <ListBox x:Name="WebEngineList" Visibility="Collapsed"
+                         BorderThickness="0"
+                         Background="Transparent"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         MouseDoubleClick="OnEngineDoubleClick">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="Margin" Value="6,1" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border Background="{TemplateBinding Background}"
+                                                CornerRadius="8"
+                                                MinHeight="{DynamicResource RowHeightValue}"
+                                                Padding="10,5">
+                                            <ContentPresenter VerticalAlignment="Center" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                            <Style.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource ResultHoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource ResultSelectedBrush}" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="36" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Image Grid.Column="0" Width="26" Height="26" Source="{Binding Icon}" VerticalAlignment="Center" />
+                                <Border Grid.Column="2" VerticalAlignment="Center" Margin="16,0,0,0"
+                                        Background="{DynamicResource SearchBoxBackgroundBrush}"
+                                        BorderBrush="{DynamicResource SearchBoxBorderBrush}"
+                                        BorderThickness="1" CornerRadius="6" Padding="7,3">
+                                    <TextBlock Text="{Binding ShortcutLabel}" FontSize="11"
+                                               Foreground="{DynamicResource ResultMetaBrush}" />
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource ResultTitleBrush}" />
+                                    <TextBlock Text="{Binding UrlTemplate}" TextTrimming="CharacterEllipsis"
+                                               FontSize="11" Margin="0,2,0,0"
+                                               Foreground="{DynamicResource ResultPathBrush}" />
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <!-- Command mode: single matched command card; dangerous actions require a second Enter -->
+                <Border x:Name="CommandCard" Visibility="Collapsed" Margin="6,4"
+                        Background="{DynamicResource ResultSelectedBrush}"
+                        BorderBrush="{DynamicResource SearchBoxBorderFocusedBrush}"
+                        BorderThickness="1" CornerRadius="10" Padding="14,12"
+                        MouseLeftButtonUp="OnCommandCardClick">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="40" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Width="34" Height="34" CornerRadius="8"
+                                Background="{DynamicResource SearchBoxBackgroundBrush}"
+                                VerticalAlignment="Center">
+                            <TextBlock Text="&#xE756;" FontFamily="Segoe MDL2 Assets" FontSize="17"
+                                       Foreground="{DynamicResource AccentBrush}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="CommandNameText" FontWeight="SemiBold" FontSize="15"
+                                           Foreground="{DynamicResource ResultTitleBrush}" />
+                                <TextBlock x:Name="CommandKeywordText" Margin="8,0,0,0" FontSize="11"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource ResultMetaBrush}" />
+                            </StackPanel>
+                            <TextBlock x:Name="CommandTargetText" Margin="0,3,0,0" FontSize="11"
+                                       TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource ResultPathBrush}" />
+                            <TextBlock x:Name="CommandHintText" Margin="0,5,0,0" FontSize="11"
+                                       Foreground="{DynamicResource AccentBrush}"
+                                       Text="Enter 执行指令 · Esc 取消" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <!-- Translation content scrolls independently of its action buttons. -->
+                <Border x:Name="TranslatePanel" Visibility="Collapsed" Margin="6,4"
+                        Background="{DynamicResource ResultSelectedBrush}"
+                        BorderBrush="{DynamicResource SearchBoxBorderFocusedBrush}"
+                        BorderThickness="1" CornerRadius="10" Padding="18,16">
+                    <Border.Resources>
+                        <Style TargetType="Button">
+                            <Setter Property="Background" Value="{DynamicResource SearchBoxBackgroundBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                            <Setter Property="BorderThickness" Value="0" />
+                            <Setter Property="Padding" Value="12,6" />
+                            <Setter Property="MinWidth" Value="64" />
+                            <Setter Property="FontSize" Value="12" />
+                            <Setter Property="Cursor" Value="Hand" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Background="{TemplateBinding Background}"
+                                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </Border.Resources>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <ScrollViewer x:Name="TranslateScroll" Grid.Row="0"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="48" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="原文" FontSize="12"
+                                               Foreground="{DynamicResource ResultMetaBrush}" />
+                                    <TextBlock x:Name="TranslateSourceText" Grid.Column="1"
+                                               TextWrapping="Wrap" FontSize="13"
+                                               Foreground="{DynamicResource ResultPathBrush}" />
+                                </Grid>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="48" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="译文" FontSize="12"
+                                               Foreground="{DynamicResource ResultMetaBrush}" />
+                                    <TextBox x:Name="TranslateResultText" Grid.Column="1"
+                                             IsReadOnly="True" IsReadOnlyCaretVisible="True" IsTabStop="False" AcceptsReturn="True"
+                                             BorderThickness="0" Background="Transparent" Padding="0"
+                                             TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold"
+                                             Foreground="{DynamicResource AccentBrush}" />
+                                </Grid>
+                                <Grid x:Name="TranslatePronunciationRow" Margin="0,8,0,0" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="48" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="美式音标" FontSize="11" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource ResultMetaBrush}" />
+                                    <TextBox x:Name="TranslatePronunciationText" Grid.Column="1"
+                                             IsReadOnly="True" IsReadOnlyCaretVisible="True" IsTabStop="False"
+                                             BorderThickness="0" Background="Transparent" Padding="0"
+                                             TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ResultPathBrush}" />
+                                </Grid>
+                                <TextBlock x:Name="TranslateDirectionText" Margin="0,12,0,0"
+                                           FontSize="11" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ResultMetaBrush}" />
+                                <WrapPanel Margin="0,12,0,0">
+                                    <TextBlock Text="在线参考" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource ResultMetaBrush}" Margin="0,0,8,0" />
+                                    <Button x:Name="BingTranslateButton" Tag="Bing" Click="OnOnlineTranslation"
+                                            Focusable="False" IsTabStop="False" ToolTip="用必应翻译查询一次（联网）" AutomationProperties.Name="必应翻译" Padding="7" Margin="0,0,8,0">
+                                        <Image Source="pack://application:,,,/TYPouch;component/Assets/SearchEngines/bing.ico" Width="20" Height="20" />
+                                    </Button>
+                                    <Button x:Name="GoogleTranslateButton" Tag="Google" Click="OnOnlineTranslation"
+                                            Focusable="False" IsTabStop="False" ToolTip="用 Google 翻译查询一次（联网）" AutomationProperties.Name="Google 翻译" Padding="7" Margin="0,0,8,0">
+                                        <Image Source="pack://application:,,,/TYPouch;component/Assets/SearchEngines/google.ico" Width="20" Height="20" />
+                                    </Button>
+                                    <Button x:Name="BaiduTranslateButton" Tag="Baidu" Click="OnOnlineTranslation"
+                                            Focusable="False" IsTabStop="False" ToolTip="用百度翻译查询一次（联网）" AutomationProperties.Name="百度翻译" Padding="7">
+                                        <Image Source="pack://application:,,,/TYPouch;component/Assets/SearchEngines/baidu.ico" Width="20" Height="20" />
+                                    </Button>
+                                </WrapPanel>
+                                <StackPanel x:Name="BingTranslationPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                                    <TextBlock Text="必应翻译" FontSize="11" Foreground="{DynamicResource ResultMetaBrush}" Margin="0,0,0,6" />
+                                    <TextBox x:Name="BingTranslationText" IsReadOnly="True" IsTabStop="False" AcceptsReturn="True" TextWrapping="Wrap"
+                                             BorderThickness="0" Background="Transparent" Padding="0" FontSize="15" Foreground="{DynamicResource SearchBoxTextBrush}" />
+                                </StackPanel>
+                                <StackPanel x:Name="GoogleTranslationPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                                    <TextBlock Text="Google 翻译" FontSize="11" Foreground="{DynamicResource ResultMetaBrush}" Margin="0,0,0,6" />
+                                    <TextBox x:Name="GoogleTranslationText" IsReadOnly="True" IsTabStop="False" AcceptsReturn="True" TextWrapping="Wrap"
+                                             BorderThickness="0" Background="Transparent" Padding="0" FontSize="15" Foreground="{DynamicResource SearchBoxTextBrush}" />
+                                </StackPanel>
+                                <StackPanel x:Name="BaiduTranslationPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                                    <TextBlock Text="百度翻译" FontSize="11" Foreground="{DynamicResource ResultMetaBrush}" Margin="0,0,0,6" />
+                                    <TextBox x:Name="BaiduTranslationText" IsReadOnly="True" IsTabStop="False" AcceptsReturn="True" TextWrapping="Wrap"
+                                             BorderThickness="0" Background="Transparent" Padding="0" FontSize="15" Foreground="{DynamicResource SearchBoxTextBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                        <StackPanel Grid.Row="1" Margin="0,14,0,0">
+                            <TextBlock x:Name="TranslateMetaText"
+                                       VerticalAlignment="Center" TextWrapping="Wrap"
+                                       FontSize="11" Foreground="{DynamicResource ResultMetaBrush}" />
+                            <WrapPanel HorizontalAlignment="Right" Margin="0,8,0,0">
+                                <Button x:Name="CopyTranslateButton" Content="复制"
+                                        IsEnabled="False" Margin="8,0,0,0" Click="OnCopyTranslation" />
+                                <Button x:Name="ReverseTranslateButton" Content="反向"
+                                        IsEnabled="False" Margin="8,0,0,0" Click="OnReverseTranslation" />
+                                <Button x:Name="ModelSetupButton" Content="设置离线模型"
+                                        Margin="8,0,0,0" Visibility="Collapsed"
+                                        Click="OnOpenModelSettings" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <views:LanPanel x:Name="LanView" Visibility="Collapsed" />
+            </Grid>
+
+            <Border Grid.Row="3" Height="30"
+                    Background="Transparent"
+                    BorderBrush="{DynamicResource WindowBorderBrush}"
+                    BorderThickness="0,1,0,0"
+                    CornerRadius="0,0,13,13">
+                <DockPanel>
+                    <Button x:Name="RetryLocalSearch" DockPanel.Dock="Right" Margin="4,2,14,2" Padding="8,0"
+                            Visibility="Collapsed" IsTabStop="False" Focusable="False" Click="OnRetryLocalSearch" Content="重试查询" />
+                    <TextBlock x:Name="StatusText" Margin="20,0" VerticalAlignment="Center"
+                               FontSize="11"
+                               Foreground="{DynamicResource StatusBarTextBrush}"
+                               Text="双击 Ctrl 唤起/隐藏 · Tab 切换本地/网络 · 空输入回车打开设置" TextTrimming="CharacterEllipsis" />
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Border>
+    <Grid x:Name="LanResizeEdges" Visibility="Collapsed">
+     <Grid.Resources>
+      <Style TargetType="Thumb"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb"><Border Background="Transparent" /></ControlTemplate></Setter.Value></Setter></Style>
+     </Grid.Resources>
+     <Thumb Width="12" HorizontalAlignment="Left" Margin="0,14" Cursor="SizeWE" Tag="Left" DragDelta="OnLanResizeDelta" />
+     <Thumb Width="12" HorizontalAlignment="Right" Margin="0,14" Cursor="SizeWE" Tag="Right" DragDelta="OnLanResizeDelta" />
+     <Thumb Height="12" VerticalAlignment="Top" Margin="14,0" Cursor="SizeNS" Tag="Top" DragDelta="OnLanResizeDelta" />
+     <Thumb Height="12" VerticalAlignment="Bottom" Margin="14,0" Cursor="SizeNS" Tag="Bottom" DragDelta="OnLanResizeDelta" />
+     <Thumb Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Top" Cursor="SizeNWSE" Tag="Left Top" DragDelta="OnLanResizeDelta" />
+     <Thumb Width="14" Height="14" HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="SizeNESW" Tag="Right Top" DragDelta="OnLanResizeDelta" />
+     <Thumb Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Bottom" Cursor="SizeNESW" Tag="Left Bottom" DragDelta="OnLanResizeDelta" />
+     <Thumb Width="14" Height="14" HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" Tag="Right Bottom" DragDelta="OnLanResizeDelta" />
+    </Grid>
+    </Grid>
+</Window>

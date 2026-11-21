@@ -10,6 +10,9 @@
 #ifndef PackageVariant
   #define PackageVariant "Full"
 #endif
+#ifndef ReleaseChannel
+  #define ReleaseChannel "Stable"
+#endif
 #if PackageVariant != "Full" && PackageVariant != "Light"
   #error PackageVariant must be Full or Light.
 #endif
@@ -25,12 +28,13 @@
 AppId={{#ProductId}
 AppName={#ProductName}
 AppVersion={#AppVersion}
-AppVerName={#ProductName} {#AppVersion} {#PackageVariant}
+AppVerName={#ProductName} {#AppVersion} {#ReleaseChannel} {#PackageVariant}
 AppPublisher={#ProductName}
 VersionInfoVersion={#AppVersion}.0
 VersionInfoProductName={#ProductName}
 VersionInfoDescription=TYPouch 安装程序
 DefaultDirName={localappdata}\Programs\TYPouch
+UsePreviousAppDir=yes
 DefaultGroupName={#ProductName}
 DisableProgramGroupPage=no
 PrivilegesRequired=lowest
@@ -38,11 +42,11 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 CloseApplications=yes
-CloseApplicationsFilter=TYPouch.exe,TYSearch.exe
+CloseApplicationsFilter=TYPouch.exe,TYSearch.exe,Everything.exe
 RestartApplications=no
 UninstallDisplayIcon={app}\TYPouch.exe
 UninstallDisplayName={#ProductName} {#AppVersion}
-SetupIconFile=..\src\TYSearch.App\Assets\AppIcon.ico
+SetupIconFile=..\src\TYPouch.App\Assets\AppIcon.ico
 OutputDir={#OutputDirectory}
 OutputBaseFilename=TYPouch-{#AppVersion}-{#PackageVariant}-Setup-win-x64
 Compression=lzma2/max
@@ -70,6 +74,12 @@ Source: "{#PayloadDirectory}\*"; DestDir: "{app}"; Excludes: "data\*"; Flags: ig
 Type: files; Name: "{app}\TYSearch.dll"
 Type: files; Name: "{app}\TYSearch.deps.json"
 Type: files; Name: "{app}\TYSearch.runtimeconfig.json"
+Type: files; Name: "{app}\TYSearch.Commands.dll"
+Type: files; Name: "{app}\TYSearch.Core.dll"
+Type: files; Name: "{app}\TYSearch.FlyingMouse.Core.dll"
+Type: files; Name: "{app}\TYSearch.Index.Everything.dll"
+Type: files; Name: "{app}\TYSearch.Translate.dll"
+Type: files; Name: "{app}\TYSearch.Web.dll"
 
 [Dirs]
 Name: "{app}\data"; Flags: uninsneveruninstall
@@ -80,7 +90,7 @@ Name: "{group}\卸载 TYPouch"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\TYPouch"; Filename: "{app}\TYPouch.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TYsearch"; ValueData: """{app}\TYPouch.exe"""; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TYPouch"; ValueData: """{app}\TYPouch.exe"""; Tasks: autostart
 
 [Run]
 Filename: "{app}\TYPouch.exe"; Description: "运行 TYPouch"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
@@ -88,6 +98,8 @@ Filename: "{app}\TYPouch.exe"; Description: "运行 TYPouch"; WorkingDir: "{app}
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  StartupName = 'TYPouch';
+  LegacyStartupName = 'TYsearch';
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductId}_is1';
 var
   PreviousDirectory: String;
@@ -115,7 +127,8 @@ procedure InitializeWizard;
 begin
   { Read the actual setting so an upgrade respects changes made inside the app. }
   if RegQueryStringValue(HKCU64, UninstallKey, 'InstallLocation', PreviousDirectory) then
-    StartupConfigured := RegValueExists(HKCU64, RunKey, 'TYsearch')
+    StartupConfigured := RegValueExists(HKCU64, RunKey, StartupName) or
+      RegValueExists(HKCU64, RunKey, LegacyStartupName)
   else
     StartupConfigured := True;
   { Explicit unattended task choices take precedence over interactive defaults. }
@@ -126,11 +139,14 @@ end;
 
 procedure RegisterExtraCloseApplicationsResources;
 begin
+  { Include an orphaned private engine even when the main application has exited. }
+  RegisterExtraCloseApplicationsResource(True, ExpandConstant('{app}\engine\Everything.exe'));
   { Also close the previous installation when the user chooses a new directory. }
   if PreviousDirectory <> '' then
   begin
     RegisterExtraCloseApplicationsResource(True, AddBackslash(PreviousDirectory) + 'TYPouch.exe');
     RegisterExtraCloseApplicationsResource(True, AddBackslash(PreviousDirectory) + 'TYSearch.exe');
+    RegisterExtraCloseApplicationsResource(True, AddBackslash(PreviousDirectory) + 'engine\Everything.exe');
   end;
 end;
 
@@ -138,7 +154,7 @@ function InitializeUninstall: Boolean;
 begin
   Result := False;
   { Setup uses Restart Manager; uninstall still protects a running application. }
-  while CheckForMutexes('TYSearch.App.SingleInstance') do
+  while CheckForMutexes('TYPouch.App.SingleInstance,TYSearch.App.SingleInstance') do
     if SuppressibleMsgBox('TYPouch 正在运行，请先退出程序再继续卸载。',
       mbInformation, MB_OKCANCEL, IDCANCEL) <> IDOK then Exit;
   Result := True;
@@ -170,25 +186,32 @@ begin
      (CompareText(Command, '"' + AddBackslash(Directory) + 'TYSearch.exe"') = 0));
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+procedure RemoveOwnedStartup(const Name, Previous: String);
 var
   Command: String;
 begin
-  if (CurStep = ssPostInstall) and not WizardIsTaskSelected('autostart') then
-    if RegQueryStringValue(HKCU64, RunKey, 'TYsearch', Command) then
-      if IsOwnedStartup(Command, ExpandConstant('{app}')) or
-        IsOwnedStartup(Command, PreviousDirectory) then
-        RegDeleteValue(HKCU64, RunKey, 'TYsearch');
+  if RegQueryStringValue(HKCU64, RunKey, Name, Command) then
+    if IsOwnedStartup(Command, ExpandConstant('{app}')) or IsOwnedStartup(Command, Previous) then
+      RegDeleteValue(HKCU64, RunKey, Name);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    RemoveOwnedStartup(LegacyStartupName, PreviousDirectory);
+    if not WizardIsTaskSelected('autostart') then
+      RemoveOwnedStartup(StartupName, PreviousDirectory);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  Command: String;
 begin
   if CurUninstallStep = usUninstall then
-    if RegQueryStringValue(HKCU64, RunKey, 'TYsearch', Command) then
-      if IsOwnedStartup(Command, ExpandConstant('{app}')) then
-        RegDeleteValue(HKCU64, RunKey, 'TYsearch');
+  begin
+    RemoveOwnedStartup(StartupName, '');
+    RemoveOwnedStartup(LegacyStartupName, '');
+  end;
   { Default to retaining personal data. Silent uninstalls never delete it. }
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
     if MsgBox('是否同时删除此安装目录 data 文件夹中的设置、皮肤和离线模型？' + #13#10 +

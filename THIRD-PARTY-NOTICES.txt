@@ -50,3 +50,9 @@ Local screenshot OCR runtime
   wxOCR is not part of RapidOCR; no upstream endorsement is implied.
   The TYPouch adapter uses local Mojo IPC and does not reuse wcocr binaries.
   Runtime/Ocr/runtime-provenance.json and ocr-runtime.json identify pinned files.
+
+English pronunciation dictionary
+  Carnegie Mellon University CMU Pronouncing Dictionary, distributed in cmudict 1.1.1.
+  https://pypi.org/project/cmudict/1.1.1/
+  Upstream ARPAbet data converted to broad American English IPA, keeping up to two
+  pronunciations per indexed word. See Resources/CMUdict-LICENSE.txt for license terms.
