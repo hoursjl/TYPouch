@@ -31,6 +31,9 @@ public sealed partial class NwtAdapter
         public string Id { get; } = id;
         public ulong TaskId { get; } = taskId;
         public CancellationTokenSource Cancellation { get; } = cancellation;
+        public TaskCompletionSource<string> AutomaticRoot { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<ReceiveDecision?>? Choice;
+        public bool DecisionTaken;
         public string? RemoteState;
         public bool Committing;
     }
@@ -40,9 +43,25 @@ public sealed partial class NwtAdapter
     private readonly SemaphoreSlim _tcpSlots = new(8);
     private TcpListener? _fileListener;
     private Task? _fileLoop;
+    private string? _activeReceiveRoot;
     public Func<TransferOffer, CancellationToken, Task<ReceiveDecision?>>? AcceptOffer { get; set; }
     public Func<TransferProgress, Task>? OnTransferCompleted { get; set; }
     public event Action<TransferProgress>? Progress;
+
+    public void ConfigureActiveReceive(string? directory)
+    {
+        var root = directory is null ? null : Path.GetFullPath(directory);
+        lock (_gate)
+        {
+            var permissionChanged = (_activeReceiveRoot is null) != (root is null);
+            _activeReceiveRoot = root;
+            if (!permissionChanged) return;
+            var profile = ProfileInfo("X_CHANGE_INFO");
+            profile.SetAttributeValue("docver", 1);
+            foreach (var session in _sessions.Values.Where(s => s.ProfileSent && s.Peer.IsConnected))
+                TryQueue(session, 0x3eb, profile);
+        }
+    }
 
     private void StartFileListener()
     {
@@ -115,8 +134,18 @@ public sealed partial class NwtAdapter
         if (packet.Operation == 0x3f2)
         {
             var id = session.Tag + ":" + taskId.ToString(CultureInfo.InvariantCulture);
-            if (packet.GetUInt64("OP") == 1 && _incomingFiles.TryGetValue(id, out var incoming) && !incoming.Committing)
-            { incoming.RemoteState = "SenderCanceled"; incoming.Cancellation.Cancel(); }
+            if (!_incomingFiles.TryGetValue(id, out var incoming) || !ReferenceEquals(incoming.Session, session)) return;
+            switch (packet.GetUInt64("OP"))
+            {
+                case 1 when !incoming.Committing:
+                    incoming.RemoteState = "SenderCanceled";
+                    incoming.Cancellation.Cancel();
+                    break;
+                case 2 when _activeReceiveRoot is { } root && !incoming.DecisionTaken &&
+                            !incoming.Cancellation.IsCancellationRequested && incoming.Choice?.IsCompleted != true:
+                    incoming.AutomaticRoot.TrySetResult(root);
+                    break;
+            }
             return;
         }
         if (!_outgoingFiles.TryGetValue(taskId, out var offer) || !ReferenceEquals(offer.Session, session)) return;
@@ -236,18 +265,55 @@ public sealed partial class NwtAdapter
         { _incomingFiles.TryRemove(id, out _); _fileHistory.Remove(id); cancellation.Dispose(); TryQueue(session, 0x3f3, Xml("X_OPERATE_RECV_FILE", ("TASK_ID", taskId), ("OP", 3))); }
     }
 
+    private async Task<ReceiveDecision?> DecideReceiveAsync(IncomingFile incoming, LanPeer peer, TransferManifest manifest, CancellationToken token)
+    {
+        using var choiceLifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<ReceiveDecision?> choice;
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (incoming.AutomaticRoot.Task.IsCompletedSuccessfully)
+            {
+                incoming.DecisionTaken = true;
+                return new(SafePaths.SenderDirectory(incoming.AutomaticRoot.Task.Result, peer));
+            }
+            choice = AcceptOffer?.Invoke(new(incoming.Id, peer, manifest, false), choiceLifetime.Token)
+                ?? Task.FromResult<ReceiveDecision?>(null);
+            incoming.Choice = choice;
+        }
+        try
+        {
+            await Task.WhenAny(choice, incoming.AutomaticRoot.Task).WaitAsync(token);
+            lock (_gate) incoming.DecisionTaken = true;
+            if (incoming.AutomaticRoot.Task.IsCompletedSuccessfully)
+                return new(SafePaths.SenderDirectory(incoming.AutomaticRoot.Task.Result, peer));
+            return await choice;
+        }
+        finally
+        {
+            choiceLifetime.Cancel();
+            // Observe a fault if the invitation handler finishes after the automatic decision.
+            _ = choice.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
+
     private async Task ReceiveFileAsync(IncomingFile incoming, ulong fileId, string password, TransferManifest manifest)
     {
         var peer = incoming.Session.Identity!; var token = incoming.Cancellation.Token;
         string? staging = null; long bytes = 0; var published = false;
+        bool Forced() => incoming.AutomaticRoot.Task.IsCompletedSuccessfully;
+        void ReportIncoming(long transferred, string state, string? saved = null, double? bytesPerSecond = null)
+            => Report(peer, incoming.Id, true, manifest, transferred, state, saved, Forced(), bytesPerSecond);
         try
         {
-            Report(peer, incoming.Id, true, manifest, 0, "Waiting");
-            var decision = AcceptOffer is null ? null : await AcceptOffer(new(incoming.Id, peer, manifest, false), token).WaitAsync(token);
+            ReportIncoming(0, "Waiting");
+            var decision = await DecideReceiveAsync(incoming, peer, manifest, token);
+            token.ThrowIfCancellationRequested();
             if (decision is null || decision.Skip)
             {
                 TryQueue(incoming.Session, 0x3f3, Xml("X_OPERATE_RECV_FILE", ("TASK_ID", incoming.TaskId), ("OP", 3)));
-                Report(peer, incoming.Id, true, manifest, 0, decision?.Skip == true ? "Skipped" : "Rejected"); return;
+                ReportIncoming(0, decision?.Skip == true ? "Skipped" : "Rejected"); return;
             }
             if (decision.SingleFileName is not null) SafePaths.ValidateName(decision.SingleFileName);
             incoming.Cancellation.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -255,7 +321,8 @@ public sealed partial class NwtAdapter
             SafePaths.CheckExistingAncestors(destination); Directory.CreateDirectory(destination); SafePaths.CheckExistingAncestors(destination);
             staging = Path.Combine(destination, ".typouch-part-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(staging);
             TryQueue(incoming.Session, 0x3f3, Xml("X_OPERATE_RECV_FILE", ("TASK_ID", incoming.TaskId), ("OP", 2)));
-            using var client = new TcpClient(AddressFamily.InterNetwork);
+            ReportIncoming(0, "Accepted");
+            using var client = new TcpClient(new IPEndPoint(_address, 0));
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
             idle.CancelAfter(TimeSpan.FromSeconds(10));
             await client.ConnectAsync(IPAddress.Parse(peer.Address), peer.Port, idle.Token);
@@ -269,49 +336,79 @@ public sealed partial class NwtAdapter
             await using (var output = new FileStream(path, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, Options = FileOptions.Asynchronous | FileOptions.SequentialScan, BufferSize = 128 * 1024, PreallocationSize = manifest.TotalBytes }))
             {
                 var lastReport = Environment.TickCount64;
+                long lastReportedBytes = 0;
+                double bytesPerSecond = 0;
                 while (bytes < manifest.TotalBytes)
                 {
                     idle.CancelAfter(TimeSpan.FromSeconds(60));
                     var data = await NwtTransferPacket.ReadAsync(stream, idle.Token);
                     if (data.Operation != 4 || data.FileId != fileId || data.TotalBytes != (ulong)manifest.TotalBytes || data.Offset != (ulong)bytes || data.Payload.Length == 0) throw new InvalidDataException("NWT file data is not contiguous or does not match its invitation.");
                     await output.WriteAsync(data.Payload, idle.Token); bytes += data.Payload.Length;
-                    if (Environment.TickCount64 - lastReport >= 200 || bytes == manifest.TotalBytes)
+                    var now = Environment.TickCount64;
+                    var elapsed = now - lastReport;
+                    if (elapsed >= 200 || bytes == manifest.TotalBytes)
                     {
-                        Report(peer, incoming.Id, true, manifest, bytes, "Transferring"); lastReport = Environment.TickCount64;
+                        // Measure bytes written between samples with a monotonic clock.
+                        if (elapsed >= 200 || lastReportedBytes == 0)
+                            bytesPerSecond = (bytes - lastReportedBytes) * 1000d / Math.Max(1, elapsed);
+                        ReportIncoming(bytes, "Transferring", bytesPerSecond: bytesPerSecond);
+                        lastReport = now;
+                        lastReportedBytes = bytes;
                         // Hold the final count until publish and the journal callback both succeed.
-                        if (bytes < manifest.TotalBytes) SendProgress(incoming, manifest, bytes);
+                        if (bytes < manifest.TotalBytes)
+                            SendProgress(incoming, manifest, bytes, NwtSpeedText(bytesPerSecond, manifest.TotalBytes - bytes));
                     }
                 }
                 await output.FlushAsync(token); output.Flush(true);
             }
             lock (_gate) { token.ThrowIfCancellationRequested(); incoming.Committing = true; }
             var saved = await LanNode.PublishAsync(staging, destination, manifest, decision.SingleFileName, token, decision); staging = null; published = true;
-            var complete = new TransferProgress(incoming.Id, peer.Id, true, bytes, manifest.TotalBytes, manifest.Entries[0].RelativePath, bytes, manifest.TotalBytes, "Completed", saved);
+            var complete = new TransferProgress(incoming.Id, peer.Id, true, bytes, manifest.TotalBytes, manifest.Entries[0].RelativePath, bytes, manifest.TotalBytes, "Completed", saved, Forced());
             if (OnTransferCompleted is not null) await OnTransferCompleted(complete).WaitAsync(TimeSpan.FromSeconds(20), token);
-            Report(peer, incoming.Id, true, manifest, bytes, "Completed", saved);
+            ReportIncoming(bytes, "Completed", saved);
             SendProgress(incoming, manifest, bytes);
         }
         catch (Exception ex) when (ProtocolFailure(ex) || ex is UnauthorizedAccessException)
         {
             if (!published) TryQueue(incoming.Session, 0x3f3, Xml("X_OPERATE_RECV_FILE", ("TASK_ID", incoming.TaskId), ("OP", token.IsCancellationRequested ? 4 : 1)));
-            Report(peer, incoming.Id, true, manifest, bytes, published ? "Unknown" : incoming.RemoteState ?? (token.IsCancellationRequested ? "Canceled" : "Failed"));
+            ReportIncoming(bytes, published ? "Unknown" : incoming.RemoteState ?? (token.IsCancellationRequested ? "Canceled" : "Failed"));
             if (!token.IsCancellationRequested) Error?.Invoke(ex.Message);
         }
         finally
         {
-            _incomingFiles.TryRemove(incoming.Id, out _); incoming.Cancellation.Dispose();
+            lock (_gate)
+            {
+                _incomingFiles.TryRemove(incoming.Id, out _);
+                incoming.Cancellation.Dispose();
+            }
             if (staging is not null) try { SafePaths.CheckExistingAncestors(staging); Directory.Delete(staging, true); } catch (IOException) { }
         }
     }
 
-    private void SendProgress(IncomingFile incoming, TransferManifest manifest, long bytes) => TryQueue(incoming.Session, 0x3f4,
-        Xml("X_PROGRESS_RECV_FILE", ("TASK_ID", incoming.TaskId), ("TOTAL_SIZE", manifest.TotalBytes), ("RECVD_SIZE", bytes), ("SPEED", "0")));
+    private void SendProgress(IncomingFile incoming, TransferManifest manifest, long bytes, string speed = "0") => TryQueue(incoming.Session, 0x3f4,
+        Xml("X_PROGRESS_RECV_FILE", ("TASK_ID", incoming.TaskId), ("TOTAL_SIZE", manifest.TotalBytes), ("RECVD_SIZE", bytes), ("SPEED", speed)));
+
+    // NWT displays SPEED as UTF-8 text containing the rate and the remaining time.
+    private static string NwtSpeedText(double bytesPerSecond, long remainingBytes)
+    {
+        var speed = bytesPerSecond switch
+        {
+            >= 1073741824 => FormattableString.Invariant($"{bytesPerSecond / 1073741824:F2} GB/s"),
+            >= 1048576 => FormattableString.Invariant($"{bytesPerSecond / 1048576:F2} MB/s"),
+            >= 1024 => FormattableString.Invariant($"{bytesPerSecond / 1024:F2} KB/s"),
+            >= 1 => FormattableString.Invariant($"{bytesPerSecond:F0} B/s"),
+            _ => FormattableString.Invariant($"{bytesPerSecond:F2} B/s")
+        };
+        var remaining = (long)Math.Ceiling(remainingBytes / bytesPerSecond);
+        return FormattableString.Invariant($"{speed}，剩余时间: {remaining / 3600:00}:{remaining / 60 % 60:00}:{remaining % 60:00}");
+    }
     private void TryQueue(Session session, uint operation, System.Xml.Linq.XElement xml)
     {
         try { lock (_gate) Queue(session, operation, xml); }
         catch (Exception ex) when (ProtocolFailure(ex)) { if (!_lifetime.IsCancellationRequested) Error?.Invoke(ex.Message); }
     }
     private void Report(OutgoingFile offer, long bytes, string state) => Report(offer.Peer, offer.Id, false, offer.Manifest, bytes, state);
-    private void Report(LanPeer peer, string id, bool incoming, TransferManifest manifest, long bytes, string state, string? saved = null)
-        => Progress?.Invoke(new(id, peer.Id, incoming, bytes, manifest.TotalBytes, manifest.Entries[0].RelativePath, bytes, manifest.TotalBytes, state, saved));
+    private void Report(LanPeer peer, string id, bool incoming, TransferManifest manifest, long bytes, string state, string? saved = null, bool forced = false, double? bytesPerSecond = null)
+        => Progress?.Invoke(new(id, peer.Id, incoming, bytes, manifest.TotalBytes, manifest.Entries[0].RelativePath, bytes, manifest.TotalBytes, state, saved, forced)
+        { BytesPerSecond = bytesPerSecond });
 }

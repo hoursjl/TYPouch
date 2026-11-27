@@ -10,7 +10,7 @@ namespace TYPouch.App.FlyingMouse;
 internal sealed record FlyingMouseDropPoint(int X, int Y, IntPtr Window, IntPtr Root = default, int Process = 0,
     string? Directory = null, long Captured = 0, bool ShellView = false, bool Desktop = false, IntPtr Tab = default);
 internal sealed record FlyingMousePasteTarget(IntPtr Root, int Process, bool Desktop, IntPtr Tab);
-internal sealed record FlyingMouseApplicationPasteTarget(IntPtr Root, IntPtr Focus, int Process);
+internal sealed record FlyingMouseApplicationPasteTarget(FlyingMouseDropTargetAnchor? Anchor);
 
 // Record the Shell location once, before starting the transfer. Only app drops use a window anchor later.
 internal static class FlyingMouseDropTarget
@@ -42,8 +42,26 @@ internal static class FlyingMouseDropTarget
                 if (!GetGUIThreadInfo(thread, ref info) || info.Caret != IntPtr.Zero ||
                     !IsFolderView(info.Focus, root) || GetAncestor(info.Focus, 2) != root) return null;
                 return new(root, process, false, ActiveTab(info.Focus, root));
-            default: return null;
+            default: return CaptureDesktopChild(root, thread);
         }
+    }
+
+    private static FlyingMousePasteTarget? CaptureDesktopChild(IntPtr foreground, uint thread)
+    {
+        // Desktop managers can focus a child window owned by another process.
+        IntPtr root = GetAncestor(foreground, 2), shell = GetShellWindow();
+        if (root == IntPtr.Zero || root == foreground || shell == IntPtr.Zero) return null;
+        GetWindowThreadProcessId(root, out int process);
+        if (process == 0) return null;
+        if (root != shell)
+        {
+            GetWindowThreadProcessId(shell, out int shellProcess);
+            if (process != shellProcess || Class(root) != "WorkerW") return null;
+        }
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
+        if (!GetGUIThreadInfo(thread, ref info) || info.Focus == IntPtr.Zero || info.Caret != IntPtr.Zero ||
+            (info.Focus != foreground && !IsChild(foreground, info.Focus))) return null;
+        return new(root, process, true, default);
     }
 
     internal static FlyingMouseApplicationPasteTarget? CaptureApplicationPaste()
@@ -53,7 +71,17 @@ internal static class FlyingMouseDropTarget
         if (thread == 0 || Class(root) is "Progman" or "WorkerW" or "CabinetWClass" or "ExploreWClass") return null;
         var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
         if (!GetGUIThreadInfo(thread, ref info) || info.Focus == IntPtr.Zero || GetAncestor(info.Focus, 2) != root) return null;
-        return new(root, info.Focus, process);
+        // The keyboard destination is the focused control. Prefer its caret over the pointer.
+        FlyingMouseDropTargetAnchor? anchor = null;
+        if (info.Caret != IntPtr.Zero && (info.Caret == info.Focus || IsChild(info.Focus, info.Caret)) && info.Bottom > info.Top)
+        {
+            var caret = new NativePoint { X = info.Left, Y = info.Top + (info.Bottom - info.Top) / 2 };
+            if (ClientToScreen(info.Caret, ref caret))
+                anchor = FlyingMouseDropTargetAnchor.CaptureForPaste(caret.X, caret.Y, root, info.Focus, process);
+        }
+        if (anchor is null && GetCursorPos(out var cursor))
+            anchor = FlyingMouseDropTargetAnchor.CaptureForPaste(cursor.X, cursor.Y, root, info.Focus, process);
+        return new(anchor);
     }
 
     internal static string? ResolvePaste(FlyingMousePasteTarget target)
@@ -234,9 +262,12 @@ internal static class FlyingMouseDropTarget
         public int Left, Top, Right, Bottom;
     }
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string? title);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr window, ref NativePoint point);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(NativePoint point);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);

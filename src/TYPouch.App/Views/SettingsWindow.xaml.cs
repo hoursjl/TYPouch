@@ -8,6 +8,7 @@ using System.Windows.Navigation;
 using Microsoft.Win32;
 using TYPouch.App.Config;
 using TYPouch.App.Settings;
+using TYPouch.App.Screenshot;
 using TYPouch.App.Services;
 using TYPouch.Commands;
 
@@ -46,6 +47,7 @@ public partial class SettingsWindow : Window
         _draft = new SettingsDraft(config);
         _skinRoot = Path.GetFullPath(_draft.Config.Appearance.UserSkinDir ?? AppPaths.Current.SkinsDirectory);
         InitializeComponent();
+        OcrPackStatus.Text = OfflineOcrService.ResolveRuntime() is null ? "未安装离线 OCR" : "已安装 · 可脱机使用";
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.F1) return;
@@ -338,6 +340,28 @@ public partial class SettingsWindow : Window
         try { SetModelStatus(id, "正在导入并校验…", true, 0); ModelImportRequested.Invoke(id, dialog.FileName); }
         catch { SetModelStatus(id, "导入未能启动，请重试。"); SetStatus("模型导入未能启动。", true); }
     }
+    private async void ImportOcr_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFileDialog { Title = "导入离线 OCR 组件", Filter = "离线 OCR 组件（ZIP）|*.zip", CheckFileExists = true };
+        if (picker.ShowDialog(this) != true) return;
+        ImportOcrButton.IsEnabled = false;
+        OcrPackStatus.Text = "正在导入并校验离线 OCR…";
+        try
+        {
+            await OfflineOcrPack.ImportAsync(picker.FileName, OfflineOcrService.ImportedRuntime, CancellationToken.None);
+            OcrPackStatus.Text = "已导入 · 可脱机使用";
+        }
+        catch (InvalidDataException error)
+        {
+            OcrPackStatus.Text = error.Message;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            OcrPackStatus.Text = "导入失败，请检查 ZIP、目录权限和剩余空间后重试。";
+        }
+        finally { ImportOcrButton.IsEnabled = true; }
+    }
+
     private void RefreshModels_Click(object sender, RoutedEventArgs e) => RequestModelRefresh(true);
     private void RequestModelRefresh(bool showMissing)
     {

@@ -32,7 +32,7 @@ public sealed class TranslationService : IDisposable
         try
         {
             result = _offline.IsAvailable ? await _offline.TranslateAsync(request, cancellationToken).ConfigureAwait(false)
-                : Failed("尚未安装离线模型及运行库，请在设置中下载或离线导入。");
+                : Failed("尚未安装离线翻译组件，请打开「设置 → 翻译」，选择对应语言方向并导入离线 ZIP，或下载模型。");
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)

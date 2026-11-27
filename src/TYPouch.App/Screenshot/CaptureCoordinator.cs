@@ -39,6 +39,7 @@ internal sealed class CaptureCoordinator : IDisposable
     public event Action? SessionEnded;
     public Func<string, CancellationToken, Task<string>>? TranslateTextAsync { get; set; }
     public Action? OpenTranslationSettings { get; set; }
+    public Action? OpenOcrSettings { get; set; }
 
     public CaptureCoordinator(Func<BitmapSource, CancellationToken, Task<OfflineOcrResult>>? recognize = null,
         Func<string>? selectedOcrEngine = null, Action<string>? copyColor = null, AppLog? log = null)
@@ -85,7 +86,7 @@ internal sealed class CaptureCoordinator : IDisposable
         {
             ActiveOverlay?.CommitText();
             var image = AnnotationRenderer.Flatten(Desktop.Image, Document);
-            var window = new ScreenshotTextWindow(image, RecognizeWithDiagnosticsAsync, TranslateTextAsync, translate, openSettings: OpenTranslationSettings);
+            var window = new ScreenshotTextWindow(image, RecognizeWithDiagnosticsAsync, TranslateTextAsync, translate, openSettings: OpenTranslationSettings, openOcrSettings: OpenOcrSettings);
             _textWindows.Add(window); window.Closed += (_, _) => _textWindows.Remove(window);
             Cancel(); window.Show();
         }
@@ -230,7 +231,7 @@ internal sealed class CaptureCoordinator : IDisposable
             else if (action == "pin")
             {
                 if (_pins.Count >= 8) throw new InvalidOperationException("最多同时保留8张贴图，请先关闭部分贴图。");
-                var pin = new PinnedImageWindow(image, null, _recognize, TranslateTextAsync, OpenTranslationSettings);
+                var pin = new PinnedImageWindow(image, null, _recognize, TranslateTextAsync, OpenTranslationSettings, OpenOcrSettings);
                 _pins.Add(pin);
                 pin.Closed += (_, _) => _pins.Remove(pin);
                 Cancel();

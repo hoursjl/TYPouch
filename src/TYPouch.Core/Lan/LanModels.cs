@@ -30,7 +30,10 @@ public sealed record ReceiveDecision(string Directory, string? SingleFileName = 
 }
 public sealed record TransferOffer(string Id, LanPeer Sender, TransferManifest Manifest, bool Forced);
 public sealed record TransferProgress(string Id, string PeerId, bool Incoming, long Bytes, long TotalBytes,
-    string? CurrentFile, long FileBytes, long FileTotalBytes, string State, string? SavedPath = null, bool Forced = false);
+    string? CurrentFile, long FileBytes, long FileTotalBytes, string State, string? SavedPath = null, bool Forced = false)
+{
+    public double? BytesPerSecond { get; init; }
+}
 public sealed record TransferEntry(string RelativePath, long Length, bool IsDirectory)
 {
     [JsonIgnore] public string? SourcePath { get; init; }
@@ -116,6 +119,17 @@ internal static class SafePaths
             catch (DirectoryNotFoundException) { }
         }
     }
+    public static string SenderDirectory(string root, LanPeer sender)
+    {
+        // Older senders only provide a display name. Treat either value as a single path component.
+        var name = new string((sender.Host ?? sender.Name).Select(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c) ? '_' : c).ToArray())
+            .Trim().TrimEnd(' ', '.');
+        if (name.Length == 0) name = "未知电脑";
+        try { ValidateName(name.Split('.')[0].TrimEnd(' ')); }
+        catch (InvalidDataException) { name = "_" + name; }
+        return Under(root, name);
+    }
+
     public static string Under(string root, string relative)
     {
         ValidateRelative(relative);

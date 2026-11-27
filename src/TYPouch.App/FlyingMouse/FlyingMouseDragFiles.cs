@@ -14,7 +14,7 @@ internal sealed class FlyingMouseDragFiles : IDisposable
     private readonly List<IDisposable> _handles = [];
     private readonly List<(string Name, FileStream? File)> _entries = [];
     private FlyingMouseDragFiles(string[] paths) => Paths = paths;
-    internal static FlyingMouseDragFiles Capture(string[] paths, CancellationToken token)
+    internal static FlyingMouseDragFiles Capture(string[] paths, CancellationToken token, bool allowShortcuts = false)
     {
         if (paths.Length is < 1 or > ClipboardBundle.MaxEntries) throw new InvalidDataException("拖放文件数量超限。");
         var captured = new FlyingMouseDragFiles(paths.Select(Path.GetFullPath).ToArray());
@@ -25,7 +25,7 @@ internal sealed class FlyingMouseDragFiles : IDisposable
             void Pin(string path, string name)
             {
                 token.ThrowIfCancellationRequested(); ClipboardBundle.AssertLocalPath(path);
-                ClipboardBundle.ValidateName(name);
+                ClipboardBundle.ValidateName(name, allowShortcuts);
                 if (!seen.Add(path) || ++count > ClipboardBundle.MaxEntries) throw new InvalidDataException("拖放项目重复或超过 4096 项。");
                 if (Directory.Exists(path))
                 {
@@ -84,7 +84,7 @@ internal sealed class FlyingMouseDragFiles : IDisposable
 
     internal static int CopyLocalTo(string[] paths, string destination, CancellationToken token)
     {
-        using var captured = Capture(paths, token);
+        using var captured = Capture(paths, token, allowShortcuts: true);
         return CopyTo(destination, token, staging =>
         {
             Directory.CreateDirectory(staging);

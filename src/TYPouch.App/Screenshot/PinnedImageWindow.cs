@@ -19,7 +19,7 @@ internal sealed class PinnedImageWindow : Window
     private ScreenshotTextWindow? _ocr;
     private readonly Func<BitmapSource, CancellationToken, Task<OfflineOcrResult>> _recognize;
     private readonly Func<string, CancellationToken, Task<string>>? _translate;
-    private readonly Action? _openSettings;
+    private readonly Action? _openSettings, _openOcrSettings;
     private bool _closed;
     private bool _outputBusy;
     private double _zoom = 1;
@@ -31,7 +31,7 @@ internal sealed class PinnedImageWindow : Window
 
     public PinnedImageWindow(BitmapSource image, Func<BitmapSource, string, Window, Task<bool>>? output,
         Func<BitmapSource, CancellationToken, Task<OfflineOcrResult>>? recognize,
-        Func<string, CancellationToken, Task<string>>? translate, Action? openSettings)
+        Func<string, CancellationToken, Task<string>>? translate, Action? openSettings, Action? openOcrSettings = null)
     {
         ArgumentNullException.ThrowIfNull(image);
         _image = image.IsFrozen ? image : image.Clone(); _image.Freeze();
@@ -39,7 +39,7 @@ internal sealed class PinnedImageWindow : Window
         _document = new(image.PixelWidth, image.PixelHeight);
         _document.SetSelection(new Rect(0, 0, image.PixelWidth, image.PixelHeight));
         _recognize = recognize ?? ((bitmap, token) => new OfflineOcrService().RecognizeAsync(bitmap, token));
-        _translate = translate; _openSettings = openSettings;
+        _translate = translate; _openSettings = openSettings; _openOcrSettings = openOcrSettings;
         _output = output ?? OutputAsync;
         Title = "TYPouch 贴图"; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.CanResizeWithGrip;
         ShowInTaskbar = false; Topmost = true; MinWidth = 80; MinHeight = 60;
@@ -168,7 +168,7 @@ internal sealed class PinnedImageWindow : Window
     {
         if (_closed) return;
         _ocr?.Close();
-        var window = new ScreenshotTextWindow(image, _recognize, _translate, false, openSettings: _openSettings)
+        var window = new ScreenshotTextWindow(image, _recognize, _translate, false, openSettings: _openSettings, openOcrSettings: _openOcrSettings)
             { Owner = this, Topmost = Topmost };
         _ocr = window;
         window.Closed += (_, _) => { if (ReferenceEquals(_ocr, window)) _ocr = null; };

@@ -23,47 +23,19 @@ internal interface IFlyingMouseNative
     bool DragNeutral => EdgeNeutral;
     DesktopPointer? PointerDesktop() => null;
 }
-internal sealed class FlyingMouseNative : IFlyingMouseNative
+internal sealed partial class FlyingMouseNative : IFlyingMouseNative
 {
-    internal static void LogDisplays(FlyingMouseDiagnostics? log)
-    {
-        if (log?.Profile != FlyingMouseLogProfile.Test) return;
-        int index = 0;
-        MonitorProc callback = (IntPtr monitor, IntPtr dc, ref RectNative rect, IntPtr user) =>
-        {
-            log.Write(FlyingMouseEvent.DisplayTopology, new() { Count = ++index, X = rect.Left, Y = rect.Top,
-                Width = rect.Right - rect.Left, Height = rect.Bottom - rect.Top }); return index < 32;
-        };
-        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
-    }
     private const ulong MarkerValue = 0x5459504F;
     private readonly FlyingMouseForegroundIntegrity _foregroundIntegrity = new();
     public bool ForegroundBlocksInput() => _foregroundIntegrity.IsHigher();
 
-    internal static bool PasteShortcutBusy() => Down(0x11) || Down(0x10) || Down(0x12) || Down(0x56) || Down(0x2D) || Down(0x5B) || Down(0x5C);
-    private static bool Down(int key) => (GetAsyncKeyState(key) & 0x8000) != 0;
-
-    internal static bool SendPasteShortcut()
-    {
-        static NativeInput Key(ushort key, bool up) => new() { Type = 1, Data = new() { Keyboard = new()
-            { VirtualKey = key, Flags = up ? 2u : 0, Extra = (UIntPtr)MarkerValue } } };
-        NativeInput[] input = [Key(0x11, false), Key(0x56, false), Key(0x56, true), Key(0x11, true)];
-        int size = Marshal.SizeOf<NativeInput>();
-        uint sent = SendInput((uint)input.Length, input, size);
-        if (sent != 0 && sent < input.Length)
-        {
-            // Balance any key-down accepted before a partial injection failure.
-            NativeInput[] release = sent == 2 ? [input[2], input[3]] : [input[3]];
-            SendInput((uint)release.Length, release, size);
-        }
-        return sent == input.Length;
-    }
     private readonly object _gate = new();
     private readonly object _injectionGate = new();
     private readonly InputOwnership _ownership = new();
     internal Action<Exception>? ReleaseFailure { get; set; }
     private bool _releaseFailureReported;
     public bool Neutral { get { lock (_gate) return !_ownership.PhysicalHeld; } }
+    internal bool HasInjectedState { get { lock (_gate) return _ownership.HasInjectedState; } }
     public bool EdgeNeutral { get { lock (_gate) return !_ownership.PhysicalHeld && !_ownership.HasInjectedState; } }
     public bool DragNeutral { get { lock (_gate) return _ownership.NeutralExceptLeft; } }
     public DesktopPointer? PointerDesktop()
@@ -182,6 +154,7 @@ internal sealed class FlyingMouseNative : IFlyingMouseNative
         int x = direction == GestureDirection.Left ? screen.Right - 8 : screen.Left + 8;
         Inject(InputKind.Move, 0, x, (int)Math.Clamp(y, screen.Top + 2, screen.Bottom - 3), false, false, true);
     }
+    internal bool DefaultDesktopAvailable() => _desktop.Equals("Default", StringComparison.OrdinalIgnoreCase) && DesktopAvailable();
     public bool DesktopAvailable()
     {
         var input = OpenInputDesktop(0, false, 1);

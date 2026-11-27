@@ -65,9 +65,11 @@ public sealed class FlyingMouseStore
             State.ActiveGroup < 0 || State.ActiveGroup >= Math.Max(1, State.Groups.Count)) throw new InvalidDataException("飞鼠分组配置无效。");
         if (State.Peers is null || State.Peers.Count > 28 || State.Peers.Any(p => p is null || p.Fingerprint is not { Length: 64 }) ||
             State.Peers.Select(p => p.Fingerprint).Distinct().Count() != State.Peers.Count) throw new CryptographicException("飞鼠信任记录无效。");
+#if FLYING_MOUSE_GESTURES
         if (Preferences.Left is null || Preferences.Right is null || Preferences.Left.Length > 3 || Preferences.Right.Length > 3 ||
             Preferences.Left.Concat(Preferences.Right).Any(t => t?.Points is not { Length: 64 } || t.Points.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y))))
             throw new InvalidDataException("飞鼠手势配置无效，请保留配置并重新录制。");
+#endif
         // Enabled paired devices reconcile their session after the input worker is ready.
     }
     public void SavePreferences() => FlyingMouseIdentity.AtomicWrite(Path.Combine(DirectoryPath, "preferences.json"), JsonSerializer.SerializeToUtf8Bytes(Preferences));

@@ -6,7 +6,7 @@
 
 后续日常构建使用默认的 `-Channel Stable`。版本号取自项目。同号重打覆盖所选输出目录中的安装包、校验文件和解包目录。`-Variant Both`只构建一次，Full/Light共用版本。文件身份以随包 `.sha256`、载荷 `SHA256SUMS.txt` 区分。正式安装包构建成功后，从 `CHANGELOG.md` 导出自 1.0.0 起的正式版记录到输出目录的 `TYPouch-VERSION-HISTORY.md`。每次发布请在 `CHANGELOG.md` 中填写该版本的更新项。
 
-Full包含离线翻译运行库及双向模型，Light省略该引擎并保留目标目录已有引擎；两者均含.NET、Everything和双OCR。先校验源清单，排除截图不用的视频/AVIF组件并重建载荷清单，保留必要许可。安装EXE使用LZMA2压缩，安装时解开；不生成ZIP，unpacked仅保留最新Full/Light变体。具体参数见[根目录说明](../README.md)。
+Full包含离线翻译运行库及双向模型，Light省略该引擎并保留目标目录已有引擎；两者均含 .NET 与 Everything。Full 在安装时可分别勾选离线翻译和双 OCR。Light 的离线 OCR 运行时以独立 ZIP 分发，通过「设置 → 截图」直接导入。导入时校验可信清单和全部文件 SHA-256。覆盖安装保留已有组件。先校验源清单，排除截图不用的视频/AVIF组件并重建载荷清单，保留必要许可。安装EXE使用LZMA2压缩，安装时解开。unpacked 仅保留最新 Full/Light 变体。具体参数见[根目录说明](../README.md)。
 
 升级占用检测覆盖目标及原安装目录的主程序和随包Everything索引进程，正常关闭应用后处理该目录仍占用的索引进程；不结束其他目录Everything或共享系统服务。更名继续沿用原AppId，升级保留配置和历史；静默卸载保留个人数据，交互卸载由用户选择。
 
@@ -15,3 +15,7 @@ Full包含离线翻译运行库及双向模型，Light省略该引擎并保留�
 安装器由 Inno Setup 提供（https://jrsoftware.org/），版权及许可见 `InnoSetup-LICENSE.txt`。
 
 `ChineseSimplified.isl` 原样取自 jrsoftware/issrc 的 `is-6_7_4` 标签下 `Files/Languages/Unofficial/ChineseSimplified.isl`，保留原作者信息；SHA-256：`7d544b9bb1d142cfa11f2e5d3cc8abe2e55f8e066c5124e3772675aa236e1278`。该翻译文件由上游标记为社区维护语言，编译时直接使用仓库内固定副本，不依赖编译器额外安装语言。
+
+## 可选管理员输入组件
+
+Full 和 Light 安装器内嵌组件，默认不勾选。打包需安装 Visual Studio Build Tools 的 MSVC x64 工作负载，用于编译提权引导器。仅从机勾选并确认管理员权限后，子安装器将组件安装到 Program Files 下的固定目录。组件授权在从机完成配对后单独设置。组件在 Windows 已安装的应用中独立列出，可单独卸载；更新组件时需要重新授权。

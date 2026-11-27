@@ -37,6 +37,7 @@ public sealed partial class FlyingMouseWindow : Window
     private ListBox _layout = new();
     private readonly List<string> _draft = [];
     private readonly TextBlock _layoutStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 12, 0, 12) };
+#if FLYING_MOUSE_GESTURES
     private readonly TextBlock _practiceStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 10, 0, 12) };
     private readonly Canvas _canvas = new() { Height = 230, Background = new SolidColorBrush(Color.FromRgb(243, 248, 247)), ClipToBounds = true };
     private readonly Polyline _stroke = new() { Stroke = Brushes.Teal, StrokeThickness = 2.5 };
@@ -47,11 +48,15 @@ public sealed partial class FlyingMouseWindow : Window
     private static readonly int[] GestureButtons = [3, 2, 1, 4, 5];
     private readonly TextBlock _templates = new() { Margin = new(0, 10, 0, 8) };
     private readonly Canvas _leftPreview = new() { Width = 190, Height = 100 }, _rightPreview = new() { Width = 190, Height = 100 };
+    private bool _drawing;
+#endif
     private readonly CheckBox _keyboard = new() { Content = "键盘跟随当前控制目标", Margin = new(0, 10, 0, 10) };
     private readonly CheckBox _clipboardContent = new() { Content = "双向共享剪贴板文字、富文本和图片", Margin = new(0, 10, 0, 10) };
     private readonly CheckBox _clipboardFiles = new() { Content = "双向共享复制的文件和文件夹", Margin = new(0, 10, 0, 10) };
     private readonly CheckBox _confirm = new() { Content = "从机每次连接都需本次确认", Margin = new(0, 10, 0, 10) };
+#if FLYING_MOUSE_GESTURES
     private readonly CheckBox _gestures = new() { Content = "启用鼠标手势切换", Margin = new(0, 10, 0, 10) };
+#endif
     private readonly CheckBox _indicator = new() { Content = "在当前受控电脑显示绿色鼠标提示", Margin = new(0, 10, 0, 10) };
     private readonly CheckBox _groupIndicator = new() { Content = "多分组时在桌面显示当前分组", Margin = new(0, 10, 0, 10) };
     private readonly CheckBox _automaticEdge = new() { Content = "屏幕边沿自动切换（主机统一控制）", Margin = new(0, 10, 0, 10) };
@@ -60,7 +65,7 @@ public sealed partial class FlyingMouseWindow : Window
     private readonly TextBox _recovery = new() { Width = 220, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBox _switchLeft = new() { Width = 220, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBox _switchRight = new() { Width = 220, HorizontalAlignment = HorizontalAlignment.Left };
-    private bool _refreshing, _drawing, _busy, _dragging;
+    private bool _refreshing, _busy, _dragging;
     private bool _editingSwitchShortcuts, _editingRecovery;
     private string? _draftDigest;
     private Point _dragStart;
@@ -82,7 +87,11 @@ public sealed partial class FlyingMouseWindow : Window
         header.Children.Add(Hint("同一局域网，一套物理键鼠，向左／向右切换相邻电脑。")); header.Children.Add(_status); header.Children.Add(_clipboardStatus);
         var tabs = new TabControl(); root.Children.Add(tabs);
         tabs.Items.Add(Tab("电脑与配对", BuildDevices())); tabs.Items.Add(Tab("左右布局", BuildLayout()));
-        tabs.Items.Add(Tab("切换电脑", BuildControl())); tabs.Items.Add(Tab("手势练习", BuildPractice())); tabs.Items.Add(Tab("设置与说明", BuildSettings()));
+        tabs.Items.Add(Tab("切换电脑", BuildControl()));
+#if FLYING_MOUSE_GESTURES
+        tabs.Items.Add(Tab("手势练习", BuildPractice()));
+#endif
+        tabs.Items.Add(Tab("设置与说明", BuildSettings()));
         _controller.Changed += Refresh;
         _controller.ClipboardStatusChanged += Refresh;
         _candidates.SelectionChanged += (_, _) => { if (!_refreshing) RefreshConnectionActions(); };
@@ -165,8 +174,12 @@ public sealed partial class FlyingMouseWindow : Window
             ActionButton("切到右邻 →", async () => await _controller.SwitchAsync(GestureDirection.Right))));
         panel.Children.Add(Hint("物理鼠标和键盘接在主机，切换后输入跟随当前目标；从机也可接自己的键鼠，不会因此停止共享。返回本机的快捷键始终可用。"));
         panel.Children.Add(Hint("启用飞鼠并配对后自动共享。默认 Ctrl+Alt+←／→ 切换相邻电脑，松开组合键后切换；可在“设置与说明”修改。关闭飞鼠即可停止共享。"));
-        panel.Children.Add(Hint("默认按住鼠标中键绘制手势，松开后切换电脑；可在设置中改为右键、左键或侧键。也可先到“手势练习”试画。")); return panel;
+#if FLYING_MOUSE_GESTURES
+        panel.Children.Add(Hint("默认按住鼠标中键绘制手势，松开后切换电脑；可在设置中改为右键、左键或侧键。也可先到“手势练习”试画。"));
+#endif
+        return panel;
     }
+#if FLYING_MOUSE_GESTURES
     private UIElement BuildPractice()
     {
         var panel = Page(); panel.Children.Add(_practiceHeading); panel.Children.Add(_practiceMode);
@@ -192,9 +205,13 @@ public sealed partial class FlyingMouseWindow : Window
             ActionButton("恢复两种默认", () => { Restore(GestureDirection.Left); Restore(GestureDirection.Right); })));
         return panel;
     }
+#endif
     private UIElement BuildSettings()
     {
-        var panel = Page(); panel.Children.Add(_keyboard); panel.Children.Add(_clipboardContent); panel.Children.Add(_clipboardFiles); panel.Children.Add(_confirm); panel.Children.Add(_gestures);
+        var panel = Page(); panel.Children.Add(_keyboard); panel.Children.Add(_clipboardContent); panel.Children.Add(_clipboardFiles); panel.Children.Add(_confirm);
+#if FLYING_MOUSE_GESTURES
+        panel.Children.Add(_gestures);
+#endif
         panel.Children.Add(_automaticEdge);
         _automaticEdge.Checked += SaveChecks; _automaticEdge.Unchecked += SaveChecks;
         panel.Children.Add(Row(new TextBlock { Text = "边沿切换灵敏度" }, new TextBlock { Text = "灵敏" }, _edgeThreshold, new TextBlock { Text = "稳重" }, _edgeValue));
@@ -207,6 +224,7 @@ public sealed partial class FlyingMouseWindow : Window
         };
         panel.Children.Add(Hint("默认 40，范围 10–300。数值越小，推过边沿越容易切换；按鼠标原始位移累计，实际手感随鼠标 DPI 而变化。主机设置会同步到从机。"));
         panel.Children.Add(Hint("打开后，在当前电脑整片多屏桌面的最左／最右边缘继续向外推鼠标，切到布局中的相邻电脑。主机和多台从机均可连续切换；内部屏幕接缝不触发。按住鼠标键或键盘时不自动切换，边界无邻机时保持当前电脑。所有电脑须使用新版。"));
+#if FLYING_MOUSE_GESTURES
         panel.Children.Add(Row(new TextBlock { Text = "绘制手势时按住" }, _gestureButton));
         _gestureButton.SelectionChanged += async (_, _) =>
         {
@@ -214,13 +232,17 @@ public sealed partial class FlyingMouseWindow : Window
             _controller.Preferences.GestureButton = GestureButtons[_gestureButton.SelectedIndex];
             await SaveSettingsAsync();
         };
+#endif
         _clipboardContent.Checked += SaveChecks; _clipboardContent.Unchecked += SaveChecks;
         _clipboardFiles.Checked += SaveChecks; _clipboardFiles.Unchecked += SaveChecks;
         panel.Children.Add(Hint("连接就绪后，组内电脑自动同步新复制内容。内容最多 64 MiB，单次最多 4096 个文件和目录；文件传完后再粘贴。剪切按复制处理，不删除原文件；不传快捷方式、链接或网络路径。各台电脑请使用相同版本。"));
         panel.Children.Add(Hint("开启边沿自动切换后，可按住左键跨机拖文件。松开后开始复制，Esc 可取消尚未交付的拖放。"));
         panel.Children.Add(BuildCacheSettings());
+        panel.Children.Add(BuildAdministratorInputSettings());
         _keyboard.Checked += SaveChecks; _keyboard.Unchecked += SaveChecks; _confirm.Checked += SaveChecks; _confirm.Unchecked += SaveChecks;
+#if FLYING_MOUSE_GESTURES
         _gestures.Checked += SaveChecks; _gestures.Unchecked += SaveChecks;
+#endif
         panel.Children.Add(_indicator); _indicator.Checked += SaveChecks; _indicator.Unchecked += SaveChecks;
         panel.Children.Add(_groupIndicator); _groupIndicator.Checked += SaveChecks; _groupIndicator.Unchecked += SaveChecks;
         panel.Children.Add(Hint("绿色小鼠标内部透明，平时穿透；在图标上按住左键 2 秒可拖动，松开后记住位置，支持扩展显示器。"));
@@ -258,12 +280,15 @@ public sealed partial class FlyingMouseWindow : Window
         _controller.Preferences.ClipboardContent = _clipboardContent.IsChecked == true;
         _controller.Preferences.ClipboardFiles = _clipboardFiles.IsChecked == true;
         _controller.Preferences.ConfirmEachConnection = _confirm.IsChecked == true;
+#if FLYING_MOUSE_GESTURES
         _controller.Preferences.ExperimentalGestures = _gestures.IsChecked == true;
+#endif
         _controller.Preferences.ShowControlIndicator = _indicator.IsChecked == true;
         _controller.Preferences.ShowGroupIndicator = _groupIndicator.IsChecked == true;
         if (_controller.Preferences.Host) _controller.Preferences.AutomaticEdgeSwitch = _automaticEdge.IsChecked == true;
         await SaveSettingsAsync();
     }
+#if FLYING_MOUSE_GESTURES
     private void AddPoint(Point p)
     {
         if (_points.Count >= 4096) return;
@@ -328,6 +353,7 @@ public sealed partial class FlyingMouseWindow : Window
         var end = new Ellipse { Width = 6, Height = 6, Fill = Brushes.Teal };
         Canvas.SetLeft(end, line.Points[^1].X - 3); Canvas.SetTop(end, line.Points[^1].Y - 3); canvas.Children.Add(end);
     }
+#endif
     private async Task MoveLayout(int delta)
     {
         if (!_controller.Preferences.Host || _layout.SelectedItem is not FlyingMouseCard row) return;
@@ -395,7 +421,9 @@ public sealed partial class FlyingMouseWindow : Window
             RefreshLayout(); _layoutStatus.Text = _controller.GroupLabel + (_controller.LayoutReady ? $" · 布局已同步 · 本机位置 {_draft.IndexOf(_controller.LocalId) + 1}/{_draft.Count}" : " · 等待本组电脑上线并同步。");
             _keyboard.IsChecked = _controller.Preferences.Keyboard; _confirm.IsChecked = _controller.Preferences.ConfirmEachConnection;
             _clipboardContent.IsChecked = _controller.Preferences.ClipboardContent; _clipboardFiles.IsChecked = _controller.Preferences.ClipboardFiles;
+#if FLYING_MOUSE_GESTURES
             _gestures.IsChecked = _controller.Preferences.ExperimentalGestures;
+#endif
             _indicator.IsChecked = _controller.Preferences.ShowControlIndicator;
             _groupIndicator.IsChecked = _controller.Preferences.ShowGroupIndicator;
             _automaticEdge.IsChecked = _controller.Preferences.Host ? _controller.Preferences.AutomaticEdgeSwitch : _controller.HostAutomaticEdgeSwitch;
@@ -403,16 +431,20 @@ public sealed partial class FlyingMouseWindow : Window
             _edgeThreshold.Value = Math.Clamp(_controller.Preferences.Host ? _controller.Preferences.EdgeSwitchThreshold : _controller.HostEdgeSwitchThreshold, 10, 300);
             _edgeThreshold.IsEnabled = _controller.Preferences.Host;
             _edgeValue.Text = ((int)_edgeThreshold.Value).ToString();
+#if FLYING_MOUSE_GESTURES
             int gestureIndex = Array.IndexOf(GestureButtons, _controller.Preferences.GestureButton);
             _gestureButton.SelectedIndex = gestureIndex < 0 ? 0 : gestureIndex;
             _practiceHeading.Text = "按住" + _gestureButton.SelectedItem + "画一笔，松开后识别";
+#endif
             if (!_editingRecovery) _recovery.Text = _controller.Preferences.RecoveryShortcut;
             if (!_editingSwitchShortcuts)
             {
                 _switchLeft.Text = _controller.Preferences.SwitchLeftShortcut;
                 _switchRight.Text = _controller.Preferences.SwitchRightShortcut;
             }
+#if FLYING_MOUSE_GESTURES
             RefreshTemplates();
+#endif
         }
         finally { _refreshing = false; }
     }
@@ -422,8 +454,10 @@ public sealed partial class FlyingMouseWindow : Window
         try { await _controller.ApplySettingsAsync(); }
         catch (Exception e) when (FlyingMouseController.Expected(e)) { _status.Text = e.Message; }
     }
+#if FLYING_MOUSE_GESTURES
     private static int ButtonCode(MouseButton button) => button switch
     { MouseButton.Left => 1, MouseButton.Right => 2, MouseButton.Middle => 3, MouseButton.XButton1 => 4, MouseButton.XButton2 => 5, _ => 0 };
+#endif
     private async Task RunAsync(Func<Task> action)
     {
         if (_busy) return; _busy = true; Refresh();

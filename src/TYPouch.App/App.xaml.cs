@@ -50,8 +50,6 @@ public partial class App : Application
     private bool _indexSetupActive;
     private LanController? _lan;
     private bool _lanAttentionEnabled;
-    private Window? _translationEnginePrompt;
-    private bool _translationEnginePromptPending;
     private FlyingMouseController? _flyingMouse;
     private FlyingMouseDiagnostics? _flyingDiagnostics;
     private FlyingMouseClipboard? _flyingClipboard;
@@ -122,21 +120,8 @@ public partial class App : Application
                 if (_translation is not null) await _translation.WarmUpAsync(_lifetime.Token);
                 return;
             }
-            _translationEnginePromptPending = true;
-            ShowTranslationEnginePrompt();
         }
         catch (OperationCanceledException) { }
-    }
-
-    private void ShowTranslationEnginePrompt()
-    {
-        if (!_translationEnginePromptPending || _lifetime.IsCancellationRequested || _capture?.IsActive == true) return;
-        _translationEnginePromptPending = false;
-        if (_settingsWindow?.IsVisible == true) return;
-        var prompt = TranslationEngineNotice.CreatePrompt(ShowTranslationSettings);
-        _translationEnginePrompt = prompt;
-        prompt.Closed += (_, _) => { if (_translationEnginePrompt == prompt) _translationEnginePrompt = null; };
-        prompt.Show();
     }
 
     private void ShowTranslationSettings()
@@ -171,11 +156,14 @@ public partial class App : Application
                 _flyingDiagnostics.Write(FlyingMouseEvent.Started);
             }
             _flyingMouse.Diagnostics = _flyingDiagnostics;
+            _flyingMouse.OnlineDiagnostics.LogDirectory = AppPaths.Current.LogsDirectory;
+            _flyingMouse.OnlineDiagnostics.ConfirmationRequested += peer =>
+                _tray?.ShowNotification("TYPouch 联机诊断", $"{_flyingMouse.DeviceName(peer)} 请求采样状态和最近日志。请在设置的常规页确认。");
             _flyingClipboard = new(_flyingMouse, Dispatcher, new FlyingMouseClipboardNative(), Path.Combine(AppPaths.Current.DataDirectory, "flying-mouse-clipboard"));
             _flyingDrag = new(_flyingMouse, Dispatcher, Path.Combine(AppPaths.Current.DataDirectory, "flying-mouse-drag"));
             _flyingDrag.Changed += () => _flyingMouse.UpdateClipboardStatus(_flyingDrag.Status);
             _flyingDrag.DeliveryFailed += text => _tray?.ShowNotification("飞鼠文件拖放", text);
-            _flyingClipboardProgress = new();
+            _flyingClipboardProgress = new(_flyingClipboard.CancelFileProgress);
             _flyingClipboard.FileProgressChanged += _flyingClipboardProgress.ShowProgress;
             _flyingClipboard.Changed += () =>
             {
@@ -343,11 +331,11 @@ public partial class App : Application
                 return result.Text ?? "";
             };
             _capture.OpenTranslationSettings = ShowTranslationSettings;
+            _capture.OpenOcrSettings = ShowScreenshotSettings;
             _capture.Notice += message => _tray?.ShowNotification("截图", message);
             _capture.SessionEnded += () =>
             {
                 if (!_lifetime.IsCancellationRequested) InstallSelectionHotkey(_config!.Translation);
-                ShowTranslationEnginePrompt();
             };
         }
         // Suspend selection capture so it cannot synthesize Ctrl+C over the overlay.
@@ -431,6 +419,7 @@ public partial class App : Application
         if (_settingsWindow?.IsVisible == true) { _settingsWindow.Activate(); return; }
         _searchWindow?.Hide();
         var window = new SettingsWindow(_config!);
+        if (_flyingMouse is { } controller) window.AttachOnlineDiagnostics(controller);
         _settingsWindow = window;
         window.SearchShortcutNotice = _searchShortcutNotice;
         window.ScreenshotShortcutNotice = _screenshotShortcutNotice;

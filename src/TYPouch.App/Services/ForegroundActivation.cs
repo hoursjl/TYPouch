@@ -5,6 +5,7 @@ namespace TYPouch.App.Services;
 internal interface IForegroundActivationNative
 {
     IntPtr ForegroundWindow { get; }
+    uint? LastInputTimestamp { get; }
     uint CurrentThreadId { get; }
     uint CurrentProcessId { get; }
     uint WindowThread(IntPtr window, out uint process);
@@ -19,11 +20,10 @@ internal static class ForegroundActivation
 {
     private static readonly SemaphoreSlim WorkerGate = new(1, 1);
 
-    public static Task<bool> RequestAsync(IntPtr target, IntPtr previousForeground, CancellationToken cancellation)
-        => RequestAsync(new Native(), target, previousForeground, cancellation);
+    internal static IForegroundActivationNative SystemNative { get; } = new Native();
 
     internal static async Task<bool> RequestAsync(IForegroundActivationNative native, IntPtr target,
-        IntPtr previousForeground, CancellationToken cancellation)
+        IntPtr previousForeground, CancellationToken cancellation, uint? unchangedInput = null)
     {
         // A new invocation may wait for an obsolete worker, but never outlive its own deadline.
         try { await WorkerGate.WaitAsync(cancellation).ConfigureAwait(false); }
@@ -33,7 +33,7 @@ internal static class ForegroundActivation
         var worker = new Thread(() =>
         {
             var activated = false;
-            try { activated = TryActivate(native, target, previousForeground, cancellation); }
+            try { activated = TryActivate(native, target, previousForeground, cancellation, unchangedInput); }
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
             { }
             finally
@@ -49,13 +49,21 @@ internal static class ForegroundActivation
     }
 
     internal static bool TryActivate(IForegroundActivationNative native, IntPtr target,
-        IntPtr previousForeground, CancellationToken cancellation)
+        IntPtr previousForeground, CancellationToken cancellation, uint? unchangedInput = null)
     {
         bool CanContinue(IntPtr foreground) => !cancellation.IsCancellationRequested && native.IsVisible(target)
-            && (foreground == previousForeground || foreground == IntPtr.Zero || foreground == target);
+            && (foreground == previousForeground || foreground == IntPtr.Zero || foreground == target)
+            && (unchangedInput is null || native.LastInputTimestamp == unchangedInput);
         if (cancellation.IsCancellationRequested || !native.IsVisible(target)) return false;
         var targetThread = native.WindowThread(target, out var targetProcess);
         if (targetThread == 0 || targetProcess != native.CurrentProcessId) return false;
+        // Recovery after a recent activation uses one direct foreground request.
+        if (unchangedInput.HasValue)
+        {
+            var foreground = native.ForegroundWindow;
+            return CanContinue(foreground) && (foreground == target
+                || (foreground == previousForeground && native.SetForeground(target) && WaitForForeground(24)));
+        }
         // A foreground transition can briefly leave the desktop without a foreground window.
         for (int attempt = 0; attempt < 3; attempt++)
         {
@@ -95,18 +103,21 @@ internal static class ForegroundActivation
         }
     }
 
-    internal static bool OwnsKeyboard(IntPtr window)
-    {
-        var foreground = GetForegroundWindow();
-        return window != IntPtr.Zero && (foreground == window
+    internal static bool OwnsKeyboard(IntPtr window, IntPtr foreground) =>
+        window != IntPtr.Zero && (foreground == window
             || (foreground == IntPtr.Zero && GetActiveWindow() == window));
-    }
-
-    internal static IntPtr CaptureForeground() => GetForegroundWindow();
 
     private sealed class Native : IForegroundActivationNative
     {
         public IntPtr ForegroundWindow => GetForegroundWindow();
+        public uint? LastInputTimestamp
+        {
+            get
+            {
+                var input = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+                return GetLastInputInfo(ref input) ? input.Timestamp : null;
+            }
+        }
         public uint CurrentThreadId => GetCurrentThreadId();
         public uint CurrentProcessId => (uint)Environment.ProcessId;
         public uint WindowThread(IntPtr window, out uint process) => GetWindowThreadProcessId(window, out process);
@@ -129,6 +140,14 @@ internal static class ForegroundActivation
         public uint Private;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint Size;
+        public uint Timestamp;
+    }
+
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetLastInputInfo(ref LastInputInfo input);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr GetActiveWindow();

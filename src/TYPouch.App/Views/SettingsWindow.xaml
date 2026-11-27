@@ -75,6 +75,21 @@
      <CheckBox Content="详细调试日志" IsChecked="{Binding DetailedLogging}"/>
      <TextBlock Text="默认保留简洁日志。勾选并保存后，各功能记录更多诊断信息。日志达到上限时自动滚动覆盖。" Style="{StaticResource Hint}"/>
      <Button Content="打开日志文件夹" HorizontalAlignment="Left" Click="OpenLogs_Click"/>
+     <StackPanel Margin="0,18,0,0">
+      <TextBlock Text="联机诊断" Style="{StaticResource SectionTitle}"/>
+      <StackPanel Orientation="Horizontal">
+       <ComboBox x:Name="DiagnosticDevice" IsEnabled="False" MinWidth="200" MaxWidth="370" DisplayMemberPath="Name" SelectedValuePath="Id" AutomationProperties.Name="诊断设备"/>
+       <Button x:Name="DiagnosticStart" Content="开始诊断" IsEnabled="False" Margin="10,0,0,0"/>
+      </StackPanel>
+      <TextBlock x:Name="DiagnosticStatus" Text="请先连接已配对的电脑。" Style="{StaticResource Hint}" AutomationProperties.LiveSetting="Polite"/>
+      <WrapPanel>
+       <Button x:Name="DiagnosticAllow" Content="允许" Visibility="Collapsed" Margin="0,0,10,0"/>
+       <Button x:Name="DiagnosticDeny" Content="拒绝" Visibility="Collapsed" Margin="0,0,10,0"/>
+       <Button x:Name="DiagnosticCollect" Content="收集两端诊断" Visibility="Collapsed" Margin="0,0,10,0"/>
+       <Button x:Name="DiagnosticEnd" Content="结束诊断" Visibility="Collapsed" Margin="0,0,10,0"/>
+       <Button x:Name="DiagnosticSave" Content="保存诊断包" Visibility="Collapsed"/>
+      </WrapPanel>
+     </StackPanel>
     </StackPanel></Border>
     <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="启动与唤起" Style="{StaticResource SectionTitle}"/>
      <CheckBox x:Name="AutoStartCheck" Content="登录 Windows 后自动启动" IsChecked="{Binding AutoStart}"/>
@@ -221,6 +236,10 @@
       <ComboBoxItem Content="RapidOCR（默认）" Tag="rapid"/>
       <ComboBoxItem Content="wxOCR" Tag="wx"/>
      </ComboBox>
+     <WrapPanel Margin="0,8,0,0">
+      <Button x:Name="ImportOcrButton" Content="导入 OCR ZIP…" Click="ImportOcr_Click" Margin="0,0,8,0"/>
+      <TextBlock x:Name="OcrPackStatus" Style="{StaticResource Hint}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+     </WrapPanel>
      <TextBlock Text="两种引擎均在本机识别。保存后生效；可切换对照文字、空格和标点，识别结果仍可编辑修正。" Style="{StaticResource Hint}"/>
     </StackPanel></Border>
     <Border Style="{StaticResource Card}"><StackPanel>

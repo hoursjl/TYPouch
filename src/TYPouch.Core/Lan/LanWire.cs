@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TYPouch.Core.Lan;
 
@@ -11,6 +12,8 @@ internal sealed class LanFrame
     public string SenderId { get; set; } = "";
     public string? RecipientId { get; set; }
     public string Name { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ComputerName { get; set; }
     public int Port { get; set; }
     public string? Text { get; set; }
     public string? Status { get; set; }

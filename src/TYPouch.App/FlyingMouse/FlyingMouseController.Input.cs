@@ -76,6 +76,7 @@ public sealed partial class FlyingMouseController
             Volatile.Write(ref _controlPresence, new(CurrentTarget, _epoch, Layout?.Digest ?? "", false, Switching));
             _blockedGeneration = RouteGeneration; _sendRoute = null; Volatile.Write(ref _receiveRoute, null);
             _appliedPointerSequence = 0; RemoteInputPermissionRestricted = false;
+            EndAdministratorRelay();
             _lease?.Revoke();
             InputRevoked?.Invoke();
             // Release before posting UI work, including when delayed clipboard rendering blocks UI.
@@ -103,6 +104,17 @@ public sealed partial class FlyingMouseController
     }
     private bool HandleFastFrame(FlyingMousePeer peer, FlyingMouseFrame frame)
     {
+        if (frame.Kind == "admin-input-pulse")
+        {
+            lock (InputGate)
+            {
+                if (_administratorRelay is not null && _receiveRoute is { } route && route.Peer == peer &&
+                    route.Lease.IsLive(Environment.TickCount64) && frame.Body.Deserialize<AdministratorInputProof>() is { } proof &&
+                    proof.Input is null && proof.Epoch == _epoch && proof.Recipient == LocalId)
+                    DeliverAdministratorProof(proof, false);
+            }
+            return true;
+        }
         if (frame.Kind == "drag-resolve")
         {
             lock (InputGate)
@@ -182,6 +194,8 @@ public sealed partial class FlyingMouseController
                 inject(input);
                 if (input.Kind == InputKind.Move && !RemoteInputPermissionRestricted) _appliedPointerSequence = input.Sequence;
             }
+            else if (input.Kind == InputKind.Key && _administratorRelay is not null)
+                RelayInputToAdministratorHost(input, false);
             if (input.Sequence == 1)
             {
                 Log(FlyingMouseEvent.FirstInputReceived, peer.Channel.PeerFingerprint);
@@ -226,8 +240,10 @@ public sealed partial class FlyingMouseController
                     // Validate after acquiring the writer; queued input cannot cross a revoke or switch.
                     if (!ReferenceEquals(_sendRoute, route) || route.Generation != generation ||
                         (input.Kind == InputKind.Key && !route.Keyboard)) return null;
-                    return input with { GroupId = route.Group, LayoutVersion = route.Version, LayoutDigest = route.Digest,
+                    var authorized = input with { GroupId = route.Group, LayoutVersion = route.Version, LayoutDigest = route.Digest,
                         Epoch = route.Epoch, Target = route.Target, Sequence = ++_inputSequence };
+                    return authorized with { AdministratorProof = SignAdministratorEvent(route.Peer, route.Epoch,
+                        AdministratorInputEvent.FromControlInput(authorized)) };
                 }
             }, route.Token).ConfigureAwait(false);
         }

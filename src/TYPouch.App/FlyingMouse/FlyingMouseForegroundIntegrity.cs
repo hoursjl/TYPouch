@@ -7,6 +7,16 @@ internal sealed class FlyingMouseForegroundIntegrity
 {
     private const int TokenIntegrityLevel = 25;
     private readonly int? _localLevel = ReadIntegrity(GetCurrentProcess());
+    internal static bool IsCurrentProcessHigh => CurrentIntegrity is >= 0x3000;
+    internal static int? CurrentIntegrity => ReadIntegrity(GetCurrentProcess());
+
+    internal static int? ReadDesktopShellIntegrity()
+    {
+        var window = GetShellWindow();
+        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out uint pid) == 0) return null;
+        using var process = OpenProcess(0x1000, false, pid);
+        return process.IsInvalid ? null : ReadIntegrity(process.DangerousGetHandle());
+    }
     private IntPtr _window;
     private uint _processId;
     private long _sampleTime;
@@ -49,6 +59,7 @@ internal sealed class FlyingMouseForegroundIntegrity
     }
 
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint processId);

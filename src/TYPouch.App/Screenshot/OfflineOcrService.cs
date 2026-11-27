@@ -7,7 +7,10 @@ using TYPouch.App.Config;
 
 namespace TYPouch.App.Screenshot;
 
-internal sealed record OfflineOcrResult(bool Ok, string Text, string Language, string? Error = null, string? RawText = null);
+internal sealed record OfflineOcrResult(bool Ok, string Text, string Language, string? Error = null, string? RawText = null)
+{
+    public bool NeedsOcrPack { get; init; }
+}
 
 // Bound each local OCR request in an owned process with cleanup and cancellation.
 internal sealed class OfflineOcrService
@@ -18,6 +21,7 @@ internal sealed class OfflineOcrService
     private readonly string? _rapidRuntimePath;
     private readonly string _rapidWorkerPath;
     private readonly string _engine;
+    private readonly bool _useDefaultRuntime;
     private const int MaximumResponseCharacters = 2 * 1024 * 1024;
 
     public OfflineOcrService(string? helperPath = null, string? temporaryRoot = null, TimeSpan? timeout = null,
@@ -29,6 +33,7 @@ internal sealed class OfflineOcrService
         // Explicit WinRT helpers retain their original test and compatibility behavior.
         _rapidRuntimePath = rapidRuntimePath is not null ? Path.GetFullPath(rapidRuntimePath) :
             helperPath is null ? Path.Combine(AppContext.BaseDirectory, "Runtime", "Ocr") : null;
+        _useDefaultRuntime = rapidRuntimePath is null && helperPath is null;
         _engine = engine;
         _rapidWorkerPath = Path.GetFullPath(rapidWorkerPath ?? Path.Combine(AppContext.BaseDirectory, "Runtime",
             engine == "wx" ? "ocr_wx_worker.py" : "ocr_rapid_worker.py"));
@@ -36,6 +41,23 @@ internal sealed class OfflineOcrService
     }
 
     public async Task<OfflineOcrResult> RecognizeAsync(BitmapSource image, CancellationToken cancellationToken)
+    {
+        if (!_useDefaultRuntime) return await RecognizeCoreAsync(image, _rapidRuntimePath, cancellationToken);
+        await OfflineOcrPack.RuntimeGate.WaitAsync(cancellationToken);
+        try { return await RecognizeCoreAsync(image, ResolveRuntime(), cancellationToken); }
+        finally { OfflineOcrPack.RuntimeGate.Release(); }
+    }
+
+    internal static string ImportedRuntime => Path.Combine(AppPaths.Current.DataDirectory, "ocr-runtime");
+
+    internal static string? ResolveRuntime()
+    {
+        foreach (string root in new[] { ImportedRuntime, Path.Combine(AppContext.BaseDirectory, "Runtime", "Ocr") })
+            if (OfflineOcrPack.IsLocalNormalPath(root) && OfflineOcrPack.IsInstalled(root)) return root;
+        return null;
+    }
+
+    private async Task<OfflineOcrResult> RecognizeCoreAsync(BitmapSource image, string? runtime, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(image);
         cancellationToken.ThrowIfCancellationRequested();
@@ -45,13 +67,14 @@ internal sealed class OfflineOcrService
             return Failure("图片过大，请缩小截图范围后重试（最长边 10000 像素，总计 1600 万像素）。");
         if (!LocalNormalPath(_helperPath) || !LocalNormalPath(_temporaryRoot))
             return Failure("离线识别组件和临时目录必须位于本机普通目录，不能使用网络路径或目录链接。");
-        var rapid = _rapidRuntimePath is not null && Directory.Exists(_rapidRuntimePath);
-        if (!rapid && _rapidRuntimePath is not null) return Failure("本地 OCR 组件缺失，请重新安装 TYPouch。");
-        var executable = rapid ? Path.Combine(_rapidRuntimePath!, "python.exe") :
+        var rapid = runtime is not null && Directory.Exists(runtime);
+        if (!rapid && (_useDefaultRuntime || runtime is not null))
+            return Failure("离线 OCR 未安装或组件不完整，请在「设置 → 截图」导入离线 OCR ZIP。") with { NeedsOcrPack = true };
+        var executable = rapid ? Path.Combine(runtime!, "python.exe") :
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-        if (rapid && (!LocalNormalPath(_rapidRuntimePath!) || !LocalNormalPath(_rapidWorkerPath) || !LocalNormalPath(executable) ||
+        if (rapid && (!LocalNormalPath(runtime!) || !LocalNormalPath(_rapidWorkerPath) || !LocalNormalPath(executable) ||
             !File.Exists(executable) || !File.Exists(_rapidWorkerPath)))
-            return Failure("本地 OCR 引擎不完整，请重新安装 TYPouch。");
+            return Failure("离线 OCR 组件不完整，请在「设置 → 截图」重新导入。");
         if (!rapid && !File.Exists(_helperPath)) return Failure("离线文字识别组件缺失，请重新安装 TYPouch。");
         var source = image.IsFrozen ? image : image.Clone();
         source.Freeze();

@@ -10,14 +10,15 @@ using TYPouch.FlyingMouse;
 
 namespace TYPouch.App.FlyingMouse;
 
-internal sealed record ClipboardState(Guid Session, bool Active, bool Content, bool Files, bool PrepareFiles = false);
+internal sealed record ClipboardState(Guid Session, bool Active, bool Content, bool Files, bool PrepareFiles = false, bool RequestFiles = false, bool ShellFiles = false);
 internal sealed record ClipboardPreparation(Guid Session, Guid Id, long Clock);
-internal sealed record ClipboardOffer(Guid Session, Guid Id, ClipboardKind Kind, long Length, string Hash, long Clock = 0, bool RetryFiles = false);
-internal sealed record ClipboardFetch(Guid Session, Guid Id, string Token, int Attempt = 0);
+internal sealed record ClipboardOffer(Guid Session, Guid Id, ClipboardKind Kind, long Length, string Hash, long Clock = 0, bool RetryFiles = false, Guid Operation = default);
+internal sealed record ClipboardPasteRequest(Guid Session, Guid Id, long Clock, Guid Operation);
+internal sealed record ClipboardFetch(Guid Session, Guid Id, string Token, int Attempt = 0, Guid Operation = default);
 internal sealed record ClipboardIncoming(string Peer, ClipboardOffer Offer, string Token, uint Sequence, long Revision, int Attempt = 0);
 
 // The dispatcher owns authorization and clipboard state; bulk I/O never uses the input socket.
-internal sealed class FlyingMouseClipboard : IDisposable
+internal sealed partial class FlyingMouseClipboard : IDisposable
 {
     internal const int DataPort = 49273;
     private readonly FlyingMouseController _controller;
@@ -37,7 +38,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
     private (ClipboardPreparation Notice, string? Source)? _preparation;
     private ClipboardIncoming? _incoming;
     private ClipboardBundle? _latest;
-    private sealed record InstalledFiles(uint Sequence, string Directory, string[] Paths, bool Published = true, bool Relay = false);
+    private sealed record InstalledFiles(uint Sequence, string Directory, string[] Paths, bool Published = true);
     private sealed class PasteBatch(uint sequence)
     {
         internal volatile uint Sequence = sequence;
@@ -46,8 +47,13 @@ internal sealed class FlyingMouseClipboard : IDisposable
         internal string? Destination;
         internal Task? Delivery;
         internal ClipboardIncoming? Transfer;
+        internal Guid Operation;
+        internal CancellationTokenSource? Stop;
+        internal bool Extracting;
+        internal bool ShellPaste;
     }
     private volatile PasteBatch? _pasteBatch;
+    private volatile PasteBatch? _receivedPaste;
     private InstalledFiles? _installedFiles;
     private Window? _deliveryWindow;
     private long _clock;
@@ -67,11 +73,10 @@ internal sealed class FlyingMouseClipboard : IDisposable
 
     private void ReportProgress(ClipboardIncoming incoming, long copied, string stage, bool indeterminate = false)
     {
-        if (incoming.Offer.Kind != ClipboardKind.Files || incoming.Revision != _revision || !_active || _disposed) return;
-        _progressOperation = incoming.Offer.Id;
-        FileProgressChanged?.Invoke(new(incoming.Offer.Id, copied, incoming.Offer.Length, stage, indeterminate));
+        if (_fileDemand is not { } demand || demand.Notice.Operation != incoming.Offer.Operation || incoming.Revision != _revision ||
+            _pasteBatch is not { Stop.IsCancellationRequested: false } batch || !MatchesFilePasteSequence(batch.Sequence)) return;
+        ShowFileProgress(batch, copied, incoming.Offer.Length, stage, indeterminate);
     }
-
     private void EndProgress()
     {
         if (_progressOperation is null) return;
@@ -100,9 +105,9 @@ internal sealed class FlyingMouseClipboard : IDisposable
         (kind == ClipboardKind.Files ? state.Files : state.Content);
     private void Notice(string message) { Status = message; Changed?.Invoke(); }
     private void Log(FlyingMouseEvent kind, ClipboardOffer? offer = null, string peer = "", FlyingMouseReason reason = FlyingMouseReason.None,
-        Exception? error = null, long elapsed = 0, long transferred = 0)
+        Exception? error = null, long elapsed = 0, long transferred = 0, Guid operation = default)
         => _controller.Diagnostics?.Write(kind, new() { Local = _controller.LocalId, Peer = peer, Session = offer?.Session ?? _session,
-            Operation = offer?.Id ?? Guid.Empty, Generation = _revision, Value = offer?.Length ?? 0,
+            Operation = offer?.Operation is { } transfer && transfer != Guid.Empty ? transfer : offer?.Id ?? operation, Generation = _revision, Value = offer?.Length ?? 0,
             Flags = offer is null ? (_active ? 1 : 0) | (_controller.Preferences.ClipboardContent ? 2 : 0) | (_controller.Preferences.ClipboardFiles ? 4 : 0) : (int)offer.Kind,
             Elapsed = elapsed, Count = transferred }, reason, error);
     private void Refresh()
@@ -143,13 +148,13 @@ internal sealed class FlyingMouseClipboard : IDisposable
         if (active)
         {
             _observed = _clipboard.Sequence; _timer.Start();
-            Notice("剪贴板双向共享中 · 复制后自动同步");
+            Notice("剪贴板双向共享中 · 文件在粘贴时传输");
         }
         else { _timer.Stop(); Notice("剪贴板未共享"); }
         foreach (string peer in _controller.ClipboardPeers) SendState(peer);
     }
     private void SendState(string peer) => Safe(() => SendAsync(peer, "clipboard-state",
-        new ClipboardState(_session, _active, _controller.Preferences.ClipboardContent, _controller.Preferences.ClipboardFiles, PrepareFiles: true), _network?.Token ?? default));
+        new ClipboardState(_session, _active, _controller.Preferences.ClipboardContent, _controller.Preferences.ClipboardFiles, PrepareFiles: true, RequestFiles: true, ShellFiles: _clipboard is FlyingMouseClipboardNative), _network?.Token ?? default));
     private Task SendAsync<T>(string peer, string kind, T body, CancellationToken token) => _controller.SendClipboardAsync(peer, kind, body, token);
     private void Handle(string peer, string kind, JsonElement body)
     {
@@ -173,65 +178,83 @@ internal sealed class FlyingMouseClipboard : IDisposable
             return;
         }
         if (!_active || !PeerAllows(peer, ClipboardKind.Content) && !PeerAllows(peer, ClipboardKind.Files)) return;
+        if (kind == "clipboard-shell-files")
+        {
+            if (body.Deserialize<ClipboardShellFiles>() is { } description) ReceiveShellFileDescription(peer, description);
+            return;
+        }
         if (kind is "clipboard-prepare" or "clipboard-prepare-cancel")
         {
             var preparation = body.Deserialize<ClipboardPreparation>() ?? throw new InvalidDataException();
             if (preparation.Session != _session || !Allowed(ClipboardKind.Files) || !PeerAllows(peer, ClipboardKind.Files) ||
-                preparation.Id == Guid.Empty || preparation.Clock < 0 || preparation.Clock > _clock + 1000000) return;
+                !_peers[peer].RequestFiles || preparation.Id == Guid.Empty || preparation.Clock < 0 || preparation.Clock > _clock + 1000000) return;
             if (kind == "clipboard-prepare-cancel")
             {
-                if (_preparation == (preparation, peer) && !_seen.Contains(preparation.Id)) Invalidate();
+                if (_preparation == (preparation, peer) && !_seen.Contains(preparation.Id)) Invalidate(keepReceivedPaste: true);
                 return;
             }
             if (_clipboard.Sequence != _observed && _clipboard.Sequence != _retrySequence) Poll();
             if (_seen.Contains(preparation.Id) || !IsNewer(preparation.Clock, preparation.Id)) return;
-            Invalidate();
+            Invalidate(keepReceivedPaste: true);
             _preparation = (preparation, peer);
             _clock = preparation.Clock; _candidate = preparation.Id;
             _observed = _retrySequence = _clipboard.Sequence;
             _pasteBatch = new(_observed);
+            Log(FlyingMouseEvent.ClipboardMarkerReceived, peer: peer, operation: preparation.Id);
             if (_controller.Preferences.Host)
                 Safe(() => SendPreparationAsync(kind, preparation, peer, _revisionStop!.Token));
+            return;
+        }
+        if (kind is "clipboard-paste" or "clipboard-paste-end")
+        {
+            HandleFileDemand(peer, kind, body.Deserialize<ClipboardPasteRequest>() ?? throw new InvalidDataException());
             return;
         }
         if (kind == "clipboard-offer")
         {
             var offer = body.Deserialize<ClipboardOffer>() ?? throw new InvalidDataException();
-            if (offer.Session != _session || offer.Id == Guid.Empty || !Enum.IsDefined(offer.Kind) || !Allowed(offer.Kind) || !PeerAllows(peer, offer.Kind) || _seen.Contains(offer.Id)) return;
+            if (offer.Session != _session || offer.Id == Guid.Empty || !Enum.IsDefined(offer.Kind) || !Allowed(offer.Kind) || !PeerAllows(peer, offer.Kind) || offer.Kind != ClipboardKind.Files && _seen.Contains(offer.Id)) return;
             if (!ClipboardBundle.ValidLength(offer.Kind, offer.Length) ||
                 offer.Hash is not { Length: 64 } || !offer.Hash.All(Uri.IsHexDigit) || offer.Clock < 0 || offer.Clock > _clock + 1000000) throw new InvalidDataException("剪贴板提议信息无效。");
             if (_clipboard.Sequence != _observed && _clipboard.Sequence != _retrySequence) Poll();
+            if (offer.Kind == ClipboardKind.Files)
+            {
+                AcceptFileOffer(peer, offer);
+                return;
+            }
             // Lamport order plus the immutable ID resolves simultaneous copies identically at both ends.
-            var preparation = new ClipboardPreparation(offer.Session, offer.Id, offer.Clock);
-            bool prepared = offer.Kind == ClipboardKind.Files && _preparation == (preparation, peer) && _pasteBatch is { } pending &&
-                pending.Sequence == _clipboard.Sequence;
-            if (!prepared && !IsNewer(offer.Clock, offer.Id)) return;
-            if (!prepared) Invalidate();
+            if (!IsNewer(offer.Clock, offer.Id)) return;
+            Invalidate(keepReceivedPaste: true);
             Remember(offer.Id);
             _clock = offer.Clock; _candidate = offer.Id;
             _observed = _retrySequence = _clipboard.Sequence;
             string token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
             _incoming = new(peer, offer, token, _observed, _revision);
-            if (offer.Kind == ClipboardKind.Files)
-            {
-                if (!prepared) _pasteBatch = new(_observed);
-                _pasteBatch!.Transfer = _incoming;
-            }
             Log(FlyingMouseEvent.ClipboardRequested, offer, peer);
-            Notice(offer.Kind == ClipboardKind.Files ? "正在接收剪贴板文件" : "正在接收剪贴板内容");
+            Notice("正在接收剪贴板内容");
             RequestBundle(_incoming);
         }
         else if (kind == "clipboard-fetch")
         {
             var fetch = body.Deserialize<ClipboardFetch>() ?? throw new InvalidDataException();
-            if (fetch.Session != _session || _latest?.Id != fetch.Id || !PeerAllows(peer, _latest.Kind) ||
-                !_offered.TryGetValue(peer, out int expected) || fetch.Attempt != expected ||
-                expected > (_latest.Kind == ClipboardKind.Files ? MaxFileRetries : 0)) return;
-            _offered[peer] = expected + 1;
+            if (fetch.Session != _session || _latest is not { } bundle || bundle.Id != fetch.Id || !PeerAllows(peer, bundle.Kind)) return;
+            CancellationToken sending = _revisionStop!.Token;
+            if (bundle.Kind == ClipboardKind.Files)
+            {
+                if (!_fileConsumers.TryGetValue(peer, out var consumer) || consumer.Notice.Operation != fetch.Operation ||
+                    fetch.Attempt < consumer.Attempt || fetch.Attempt > MaxFileRetries) return;
+                consumer.Attempt = fetch.Attempt + 1;
+                sending = consumer.Stop.Token;
+            }
+            else
+            {
+                if (!_offered.TryGetValue(peer, out int expected) || fetch.Attempt != expected || expected != 0) return;
+                _offered[peer] = expected + 1;
+            }
             if (fetch.Token is not { Length: 44 } || Convert.FromBase64String(fetch.Token).Length != 32) throw new InvalidDataException("剪贴板令牌无效。");
             var address = _controller.ClipboardAddress(peer); var identity = _controller.Identity;
             if (address is not null && identity is not null && _controller.Adapter is { } adapter && _transport)
-                Safe(() => SendBundleAsync(peer, address, adapter.Address, identity, _controller.Preferences.Host, fetch, _latest, _revisionStop!.Token));
+                Safe(() => SendBundleAsync(peer, address, adapter.Address, identity, _controller.Preferences.Host, fetch, bundle, sending));
         }
     }
     private bool IsNewer(long clock, Guid id) => clock > _clock || clock == _clock && id.CompareTo(_candidate) > 0;
@@ -241,8 +264,8 @@ internal sealed class FlyingMouseClipboard : IDisposable
         foreach (string peer in _controller.ClipboardPeers)
         {
             token.ThrowIfCancellationRequested();
-            if (peer == source || !PeerAllows(peer, ClipboardKind.Files) || !_peers[peer].PrepareFiles) continue;
-            try { await SendAsync(peer, kind, preparation, token); }
+            if (peer == source || !PeerAllows(peer, ClipboardKind.Files) || !_peers[peer].RequestFiles) continue;
+            try { await SendAsync(peer, kind, preparation, _network?.Token ?? default); }
             catch (Exception e) when (ClipboardError(e) && !token.IsCancellationRequested)
             { Log(FlyingMouseEvent.ClipboardFailed, peer: peer, error: e); }
         }
@@ -259,7 +282,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
 
     private void RequestBundle(ClipboardIncoming incoming)
     {
-        var token = _revisionStop!.Token;
+        var token = incoming.Offer.Kind == ClipboardKind.Files ? _fileDemand!.Stop.Token : _revisionStop!.Token;
         Safe(async () =>
         {
             if (incoming.Attempt > 0) await Task.Delay(400 * incoming.Attempt, token);
@@ -267,7 +290,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
             try
             {
                 await SendAsync(incoming.Peer, "clipboard-fetch", new ClipboardFetch(incoming.Offer.Session, incoming.Offer.Id,
-                    incoming.Token, incoming.Attempt), token);
+                    incoming.Token, incoming.Attempt, incoming.Offer.Operation), _network?.Token ?? default);
                 await Task.Delay(TimeSpan.FromSeconds(20), token);
             }
             catch (Exception error) when (ClipboardError(error))
@@ -276,6 +299,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
                     Log(FlyingMouseEvent.ClipboardFailed, incoming.Offer, incoming.Peer, FlyingMouseReason.Network, error);
                 throw;
             }
+            if (ReferenceEquals(_incoming, incoming) && ScheduleFileRetry(incoming, _fileDemand, 0)) return;
             if (!ClearPendingFetch(incoming)) return;
             Log(FlyingMouseEvent.ClipboardFailed, incoming.Offer, incoming.Peer, FlyingMouseReason.Timeout);
             Notice("剪贴板连接超时，请重新复制文件");
@@ -287,9 +311,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
         // A claimed offer or a newer operation owns its own progress and destination.
         if (!ReferenceEquals(_incoming, incoming)) return false;
         _incoming = null;
-        EndProgress();
-        CancelPendingPaste(_pasteBatch);
-        FinishPreparation(incoming.Offer.Id);
+        if (incoming.Offer.Kind == ClipboardKind.Files) FailFileDemand("剪贴板连接超时，请重新粘贴");
         return true;
     }
 
@@ -301,51 +323,59 @@ internal sealed class FlyingMouseClipboard : IDisposable
         if (ReferenceEquals(_pasteBatch, batch)) _pasteBatch = null;
         batch.Ready.TrySetResult(null);
     }
-    private void Invalidate()
+    private void Invalidate(bool keepReceivedPaste = false)
     {
-        EndProgress();
-        CancelPendingPaste(_pasteBatch);
+        ClearShellFiles();
+        ResetFileDemand(keepReceivedPaste);
+        if (_receivedPaste is null) EndProgress();
+        if (!ReferenceEquals(_pasteBatch, _receivedPaste)) CancelPendingPaste(_pasteBatch);
+        _pasteBatch = null;
         if (_preparation is { } preparation) FinishPreparation(preparation.Notice.Id);
         if (_incoming is { } cancelled) Log(FlyingMouseEvent.ClipboardCancelled, cancelled.Offer, cancelled.Peer, FlyingMouseReason.Stale);
         _revision++; _revisionStop?.Cancel(); _revisionStop = _active ? CancellationTokenSource.CreateLinkedTokenSource(_sessionStop?.Token ?? default) : null;
-        if (_latest is { } retired)
-        {
-            string directory = Path.GetDirectoryName(retired.Path)!;
-            if (directory == _installedFiles?.Directory)
-                Safe(() => Task.Run(() => _cache.RetireArchive(directory)));
-            else Safe(() => Task.Run(() => _cache.Retire(directory)));
-        }
+        if (_latest is { } retired) _ = Task.Run(() => _cache.Retire(Path.GetDirectoryName(retired.Path)!));
         _incoming = null; _latest = null; _offered.Clear();
     }
     internal void Poll()
     {
-        if (!_active) return;
+        if (!_active || _shellPublishing || SyncShellClipboardSequence()) return;
         uint sequence = _clipboard.Sequence;
-        if (sequence == _observed || sequence == 0) return;
+        if (sequence == _observed || sequence == 0 || _fileListRead is not null) return;
         if (_installedFiles is { } installed && installed.Sequence != sequence)
         {
             ForgetInstalled(installed);
             _ = Task.Run(() => _cache.ReclaimAfterReadGrace(installed.Directory));
         }
-        if (_retrySequence != sequence) { Invalidate(); _retrySequence = sequence; _readRetries = 0; _clock++; _candidate = Guid.NewGuid(); }
+        if (_retrySequence != sequence) { Invalidate(keepReceivedPaste: true); _retrySequence = sequence; _readRetries = 0; _clock++; _candidate = Guid.NewGuid(); }
+        if (Allowed(ClipboardKind.Files) && _clipboard.HasFiles && _clipboard.Sequence == sequence)
+        {
+            // A file copy publishes its format and identity. Read file paths only on demand.
+            _observed = sequence;
+            PublishFilePreparation(_candidate, _revisionStop!.Token);
+            return;
+        }
         if (_clipboardRead is { IsCompleted: false }) return;
         _clipboardRead = SafeAsync(() => CaptureAsync(sequence, _revision, _candidate, _revisionStop!.Token));
     }
 
     internal async Task<ClipboardPreparation?> PrepareHandoffAsync(string peer, CancellationToken token)
     {
-        if (!_active || !Allowed(ClipboardKind.Files) || !PeerAllows(peer, ClipboardKind.Files) || !_peers[peer].PrepareFiles)
+        if (!_active || !Allowed(ClipboardKind.Files) || !PeerAllows(peer, ClipboardKind.Files) || !_peers[peer].RequestFiles)
             return null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(150));
         try
         {
-            // Identify a fresh copy on the clipboard STA. Archive work runs independently.
+            // Identify a fresh copy on the clipboard STA before handing back control.
             while (_active && !deadline.IsCancellationRequested)
             {
                 Poll();
+                // The file format identifies the copy while the clipboard STA reads its paths.
+                if (_retrySequence == _clipboard.Sequence && _preparation is { Source: null } file && file.Notice.Id == _candidate)
+                    return file.Notice;
                 if (_observed == _clipboard.Sequence)
-                    return _preparation is { Source: null } pending && pending.Notice.Id == _candidate ? pending.Notice : null;
+                    return _preparation is { } pending && pending.Notice.Id == _candidate &&
+                        (pending.Source is null || _controller.Preferences.Host && pending.Source != peer) ? pending.Notice : null;
                 if (_clipboardRead is { IsCompleted: false } reading) await reading.WaitAsync(deadline.Token);
                 else await Task.Delay(15, deadline.Token);
             }
@@ -358,31 +388,46 @@ internal sealed class FlyingMouseClipboard : IDisposable
     {
         try
         {
-            var snapshot = await _clipboard.ReadAsync(sequence, token);
-            if (!_active || revision != _revision || token.IsCancellationRequested || _clipboard.Sequence != sequence) return;
-            _observed = sequence;
-            if (snapshot is null || !Allowed(snapshot.Kind)) return;
-            Safe(async () =>
+            var (snapshot, capturedSequence) = await _clipboard.ReadVersionedAsync(sequence, token);
+            if (!_active || revision != _revision || token.IsCancellationRequested || _clipboard.Sequence != capturedSequence) return;
+            _observed = _retrySequence = capturedSequence;
+            if (snapshot is { Kind: ClipboardKind.Files } && Allowed(ClipboardKind.Files))
             {
-                try
-                {
-                    if (snapshot.Kind == ClipboardKind.Files)
-                    {
-                        var preparation = new ClipboardPreparation(_session, id, _clock);
-                        _preparation = (preparation, null);
-                        await SendPreparationAsync("clipboard-prepare", preparation, null, token);
-                    }
-                    using var lease = await Task.Run(() => _cache.Allocate(), token);
-                    var bundle = await Task.Run(() => ClipboardBundle.Create(snapshot, lease.Path, token) with { Id = id }, token);
-                    if (!_active || revision != _revision || _clipboard.Sequence != sequence) return;
-                    _latest = bundle; lease.Keep = true; Remember(bundle.Id); await FanoutAsync(bundle, null, token);
-                }
-                finally { FinishPreparation(id); }
-            });
+                _fileSnapshot = snapshot;
+                PublishFilePreparation(id, token);
+                if (_fileConsumers.Count != 0 && _fileBuild is null) BuildFileArchive(id);
+                return;
+            }
+            FailFileConsumers();
+            FinishPreparation(id);
+            if (snapshot is null || !Allowed(snapshot.Kind)) return;
+            using var lease = await Task.Run(() => _cache.Allocate(), token);
+            var bundle = await Task.Run(() => ClipboardBundle.Create(snapshot, lease.Path, token) with { Id = id }, token);
+            if (!_active || revision != _revision || _clipboard.Sequence != sequence) return;
+            _latest = bundle; lease.Keep = true; Remember(bundle.Id); await FanoutAsync(bundle, null, token);
         }
         catch (Exception e) when (ClipboardError(e) && (revision != _revision || !_active || token.IsCancellationRequested)) { }
         catch (System.Runtime.InteropServices.ExternalException) when (++_readRetries <= 8) { Log(FlyingMouseEvent.ClipboardBusy, reason: FlyingMouseReason.Busy); Notice("剪贴板被占用，正在重试"); }
-        catch (Exception e) when (ClipboardError(e)) { Log(FlyingMouseEvent.ClipboardFailed, error: e); _observed = sequence; Notice("剪贴板未同步：" + e.Message); }
+        catch (Exception e) when (ClipboardError(e))
+        {
+            FailFileConsumers();
+            FinishPreparation(id);
+            Log(FlyingMouseEvent.ClipboardFailed, error: e);
+            _observed = sequence;
+            Notice("剪贴板未同步：" + e.Message);
+        }
+    }
+    private void PublishFilePreparation(Guid id, CancellationToken token)
+    {
+        if (_preparation is not null) return;
+        var preparation = new ClipboardPreparation(_session, id, _clock);
+        _preparation = (preparation, null);
+        Log(FlyingMouseEvent.ClipboardMarkerPublished, operation: id);
+        Safe(async () =>
+        {
+            await SendPreparationAsync("clipboard-prepare", preparation, null, token);
+            if (_fileBuild is null) await SendShellFileDescriptionAsync(preparation, null, token);
+        });
     }
     private async Task FanoutAsync(ClipboardBundle bundle, string? source, CancellationToken token)
     {
@@ -394,7 +439,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
             _offered[peer] = 0; await SendAsync(peer, "clipboard-offer", offer, token);
             Log(FlyingMouseEvent.ClipboardOffered, offer, peer);
         }
-        Notice(bundle.Kind == ClipboardKind.Files ? "剪贴板文件已准备 · 对方传完后可粘贴" : "剪贴板内容已同步发送");
+        Notice("剪贴板内容已同步发送");
     }
     private async Task ListenAsync(TcpListener listener, FlyingMouseAdapter adapter, CancellationToken token)
     {
@@ -418,7 +463,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
         long revision = -1;
         long started = Environment.TickCount64;
         ClipboardIncoming? diagnostic = null;
-        PasteBatch? receivingPaste = null;
+        FileDemand? fileDemand = null;
         bool retrying = false;
         long bytesReceived = 0;
         try
@@ -433,11 +478,15 @@ internal sealed class FlyingMouseClipboard : IDisposable
             {
                 var candidate = _incoming;
                 if (frame.Kind != "clipboard-data" || !_active || candidate is null || candidate.Peer != channel.PeerFingerprint || claim.Session != _session ||
-                    claim.Id != candidate.Offer.Id || claim.Token != candidate.Token || claim.Attempt != candidate.Attempt || !PeerAllows(candidate.Peer, candidate.Offer.Kind) || !Allowed(candidate.Offer.Kind) ||
-                    _controller.ClipboardAddress(candidate.Peer)?.Equals(channel.PeerAddress) != true || _clipboard.Sequence != candidate.Sequence)
+                    claim.Operation != candidate.Offer.Operation || claim.Id != candidate.Offer.Id || claim.Token != candidate.Token || claim.Attempt != candidate.Attempt || !PeerAllows(candidate.Peer, candidate.Offer.Kind) || !Allowed(candidate.Offer.Kind) ||
+                    _controller.ClipboardAddress(candidate.Peer)?.Equals(channel.PeerAddress) != true || !(candidate.Offer.Kind == ClipboardKind.Files ? MatchesFilePasteSequence(candidate.Sequence) : _clipboard.Sequence == candidate.Sequence))
                     throw new AuthenticationException("剪贴板授权已过期。");
                 _incoming = null; incoming = candidate; revisionToken = _revisionStop!.Token;
-                if (candidate.Offer.Kind == ClipboardKind.Files) receivingPaste = _pasteBatch;
+                if (candidate.Offer.Kind == ClipboardKind.Files)
+                {
+                    fileDemand = _fileDemand!;
+                    revisionToken = fileDemand.Stop.Token;
+                }
             });
             using var transfer = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, revisionToken);
             var accepted = incoming!; revision = accepted.Revision;
@@ -456,7 +505,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
                     if (accepted.Offer.Kind == ClipboardKind.Files)
                         _ = _ui.BeginInvoke(DispatcherPriority.Background, () =>
                         {
-                            if (_progressOperation == accepted.Offer.Id) ReportProgress(accepted, copied, "正在接收剪贴板文件");
+                            ReportProgress(accepted, copied, "正在接收剪贴板文件");
                         });
                 }).ConfigureAwait(false);
                 if (!hash.Equals(accepted.Offer.Hash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("剪贴板数据校验失败。");
@@ -465,48 +514,17 @@ internal sealed class FlyingMouseClipboard : IDisposable
                 accepted.Attempt < MaxFileRetries && !transfer.IsCancellationRequested &&
                 e is EndOfStreamException or SocketException or OperationCanceledException or IOException { InnerException: SocketException })
             {
-                // Reuse the authenticated offer and recorded destination, but discard the partial archive.
-                retrying = await _ui.InvokeAsync(() =>
-                {
-                    if (!_active || accepted.Revision != _revision || _clipboard.Sequence != accepted.Sequence) return false;
-                    _incoming = accepted with { Attempt = accepted.Attempt + 1, Token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)) };
-                    Log(FlyingMouseEvent.ClipboardFailed, accepted.Offer, accepted.Peer, FlyingMouseReason.Network, e, transferred: bytesReceived);
-                    ReportProgress(accepted, bytesReceived, "连接中断 · 正在重试", true);
-                    RequestBundle(_incoming);
-                    return true;
-                }, DispatcherPriority.Background);
+                retrying = await _ui.InvokeAsync(() => ScheduleFileRetry(accepted, fileDemand, bytesReceived, e), DispatcherPriority.Background);
                 if (retrying) return;
                 throw;
             }
-            await _ui.InvokeAsync(() => ReportProgress(accepted, accepted.Offer.Length, "正在校验和解包", true), DispatcherPriority.Background);
             Log(FlyingMouseEvent.ClipboardVerified, accepted.Offer, accepted.Peer, elapsed: Environment.TickCount64 - started);
-            var snapshot = await Task.Run(() => ClipboardBundle.Extract(path, Path.Combine(directory, "items"), accepted.Offer.Kind, transfer.Token), transfer.Token);
-            Task? relay = null;
-            if (receivingPaste is { } directPaste && await _ui.InvokeAsync(() =>
+            if (fileDemand is not null)
             {
-                if (directPaste.Destination is null || !ReferenceEquals(_pasteBatch, directPaste) ||
-                    transfer.IsCancellationRequested || !_active || accepted.Revision != _revision ||
-                    !PeerAllows(accepted.Peer, accepted.Offer.Kind) || !Allowed(accepted.Offer.Kind) ||
-                    _clipboard.Sequence != accepted.Sequence) return false;
-                // A queued folder paste needs no native clipboard write or target window after capture.
-                bool forward = _controller.Preferences.Host &&
-                    _controller.ClipboardPeers.Any(peer => peer != accepted.Peer && PeerAllows(peer, ClipboardKind.Files));
-                if (!directPaste.Ready.TrySetResult(new(accepted.Sequence, directory, snapshot.Paths, Published: false, Relay: forward))) return false;
-                ReportProgress(accepted, accepted.Offer.Length, "正在写入粘贴目录", true);
-                if (forward)
-                {
-                    // The relay archive is independent of the recipient's extracted files.
-                    _latest = new(accepted.Offer.Id, accepted.Offer.Kind, path, accepted.Offer.Length, accepted.Offer.Hash);
-                    lease.Keep = true;
-                    relay = FanoutAsync(_latest, accepted.Peer, transfer.Token);
-                }
-                return true;
-            }))
-            {
-                await directPaste.Delivery!;
-                if (relay is not null) await relay;
+                await _ui.InvokeAsync(() => AcceptFileArchive(fileDemand, accepted, path, lease));
                 return;
             }
+            var snapshot = await Task.Run(() => ClipboardBundle.Extract(path, Path.Combine(directory, "items"), accepted.Offer.Kind, transfer.Token, allowShortcuts: true), transfer.Token);
             // Allocation/validation runs on the clipboard STA; only the guarded replacement uses UI.
             using var prepared = await (await _ui.InvokeAsync(() => _clipboard.PrepareAsync(snapshot, transfer.Token)));
             bool applied = false; uint installedSequence = 0;
@@ -522,14 +540,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
                     if (!prepared.TryWrite(accepted.Sequence)) return false;
                     _observed = installedSequence = _clipboard.Sequence; _retrySequence = _observed;
                     var previous = _installedFiles;
-                    _installedFiles = snapshot.Kind == ClipboardKind.Files ? new(installedSequence, directory, snapshot.Paths) : null;
-                    lease.Keep = _installedFiles is not null;
-                    if (receivingPaste is { } paste && _installedFiles is { } installed)
-                    {
-                        paste.Sequence = installedSequence;
-                        paste.Ready.TrySetResult(installed);
-                    }
-                    if (previous is not null) _ = Task.Run(() => _cache.ReclaimAfterReadGrace(previous.Directory));
+                    _installedFiles = null;                    if (previous is not null) _ = Task.Run(() => _cache.ReclaimAfterReadGrace(previous.Directory));
                     return true;
                 });
                 if (stale) break;
@@ -539,23 +550,17 @@ internal sealed class FlyingMouseClipboard : IDisposable
             Log(FlyingMouseEvent.ClipboardApplied, accepted.Offer, accepted.Peer, elapsed: Environment.TickCount64 - started);
             await (await _ui.InvokeAsync(async () =>
             {
-                if (!_active || accepted.Revision != _revision || _clipboard.Sequence != installedSequence)
-                {
-                    if (snapshot.Kind == ClipboardKind.Files) await Task.Run(lease.DropArchive);
-                    return;
-                }
-                if (receivingPaste is null || Volatile.Read(ref receivingPaste.Queued) == 0 && receivingPaste.Delivery is null)
-                    Notice(snapshot.Kind == ClipboardKind.Files ? "剪贴板文件已收到 · 可在目标窗口粘贴" : "剪贴板内容已收到 · 可直接粘贴");
+                if (!_active || accepted.Revision != _revision || _clipboard.Sequence != installedSequence) return;
+                Notice("剪贴板内容已收到 · 可直接粘贴");
                 if (_controller.Preferences.Host)
                 {
                     _latest = new(accepted.Offer.Id, accepted.Offer.Kind, path, accepted.Offer.Length, accepted.Offer.Hash);
                     lease.Keep = true;
                     await FanoutAsync(_latest, accepted.Peer, transfer.Token);
                 }
-                else if (snapshot.Kind == ClipboardKind.Files) await Task.Run(lease.DropArchive);
             }));
         }
-        catch (Exception e) when (ClipboardError(e) && (revision >= 0 && revision != _revision || !_active || _disposed))
+        catch (Exception e) when (ClipboardError(e) && (revision >= 0 && revision != _revision || fileDemand?.Stop.IsCancellationRequested == true || !_active || _disposed))
         { Log(FlyingMouseEvent.ClipboardCancelled, diagnostic?.Offer, diagnostic?.Peer ?? "", FlyingMouseReason.Stale); }
         catch (Exception e) when (ClipboardError(e))
         { Log(FlyingMouseEvent.ClipboardFailed, diagnostic?.Offer, diagnostic?.Peer ?? channel?.PeerFingerprint ?? "", error: e, transferred: bytesReceived); throw; }
@@ -565,17 +570,14 @@ internal sealed class FlyingMouseClipboard : IDisposable
             if (!retrying && !_ui.HasShutdownStarted)
                 _ = _ui.BeginInvoke(() =>
                 {
-                    if (diagnostic is { } finished)
-                    {
-                        if (_progressOperation == finished.Offer.Id) EndProgress();
-                        FinishPreparation(finished.Offer.Id);
-                    }
-                    if (receivingPaste is { } unfinished && !unfinished.Ready.Task.IsCompleted) CancelPendingPaste(unfinished);
+                    if (fileDemand is not null && ReferenceEquals(_fileDemand, fileDemand))
+                        FailFileDemand("剪贴板文件未接收完成，请重新粘贴");
                 });
         }
     }
     private bool TryPasteFiles()
     {
+        SyncShellClipboardSequence();
         if (_pasteBatch is not { } batch)
         {
             if (_active && Allowed(ClipboardKind.Files)) Log(FlyingMouseEvent.ClipboardPasteSkipped, reason: FlyingMouseReason.NotReady);
@@ -586,6 +588,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
             Log(FlyingMouseEvent.ClipboardPasteSkipped, batch.Transfer?.Offer, batch.Transfer?.Peer ?? "", FlyingMouseReason.Stale);
             return false;
         }
+        if (_receivedPaste is not null) return true;
         if (FlyingMouseDropTarget.CapturePaste() is { } directory)
             return QueueDirectoryPaste(batch, () => FlyingMouseDropTarget.ResolvePaste(directory));
         if (Volatile.Read(ref batch.Queued) != 0) return true;
@@ -605,9 +608,9 @@ internal sealed class FlyingMouseClipboard : IDisposable
 
     private bool QueueDirectoryPaste(PasteBatch batch, Func<string?> resolve)
     {
-        if (!ReferenceEquals(_pasteBatch, batch) || _clipboard.Sequence != batch.Sequence) return false;
+        if (!ReferenceEquals(_pasteBatch, batch) || !MatchesFilePasteSequence(batch.Sequence)) return false;
         if (Interlocked.Exchange(ref batch.Queued, 1) != 0) return true;
-        // Record the directory before waiting for file data. Shell COM stays off the input thread.
+        // Resolve the captured Shell target before requesting data, off the input hook thread.
         _ui.BeginInvoke(DispatcherPriority.Send, () => { batch.Delivery = PasteToDirectoryAsync(batch, resolve); });
         return true;
     }
@@ -616,22 +619,53 @@ internal sealed class FlyingMouseClipboard : IDisposable
     {
         try
         {
-            if (_disposed || !ReferenceEquals(_pasteBatch, batch)) return;
+            if (_disposed || !ReferenceEquals(_pasteBatch, batch) || !StartFilePaste(batch)) return;
+            Log(FlyingMouseEvent.ClipboardPasteQueued, operation: batch.Operation);
             Notice("已记录粘贴窗口 · 正在接收文件");
             var installed = await batch.Ready.Task;
-            if (installed is null || _disposed || !ReferenceEquals(_installedFiles, installed) || _clipboard.Sequence != installed.Sequence) return;
-            // Let the initiating keys go up before replaying the shortcut in the original focused control.
-            for (int attempt = 0; attempt < 15 && FlyingMouseNative.PasteShortcutBusy(); attempt++) await Task.Delay(40);
-            if (_disposed || !ReferenceEquals(_installedFiles, installed) || _clipboard.Sequence != installed.Sequence) return;
-            if (FlyingMouseDropTarget.CaptureApplicationPaste() == target && !FlyingMouseNative.PasteShortcutBusy() && FlyingMouseNative.SendPasteShortcut())
+            if (installed is null || !CanDeliverFilePaste(batch)) return;
+            if (_progressOperation == batch.Operation) EndProgress();
+            using var hold = _cache.Hold(installed.Directory);
+            var token = batch.Stop?.Token ?? default;
+            string failure = "无法定位原粘贴位置";
+            if (target.Anchor is { } anchor)
             {
-                Notice("已向原目标窗口发出粘贴操作");
-                return;
+                try
+                {
+                    // Give the original target the verified local files through the same OLE loop as drag and drop.
+                    using var drop = new FlyingMouseNativeDrag(Task.FromResult(installed.Paths), token, target: anchor);
+                    drop.Release();
+                    if (await drop.Completion == DragDropEffects.Copy)
+                    {
+                        _ = Task.Run(() => _cache.ReclaimAfterReadGrace(installed.Directory));
+                        Log(FlyingMouseEvent.ClipboardPasteCopied, batch.Transfer?.Offer, batch.Transfer?.Peer ?? "", operation: batch.Operation);
+                        Notice("文件已交给目标应用");
+                        return;
+                    }
+                    failure = drop.Failure ?? "目标应用未接收文件";
+                }
+                catch (Exception e) when (ClipboardError(e) && !token.IsCancellationRequested)
+                {
+                    Log(FlyingMouseEvent.ClipboardPasteFailed, batch.Transfer?.Offer, batch.Transfer?.Peer ?? "", error: e);
+                    failure = "目标应用交付未完成";
+                }
             }
-            Notice("无法在原目标窗口粘贴 · 文件已接收");
-            ShowDelivery(installed, "原目标窗口不可用或无法粘贴，请重新交付或放弃");
+            if (CanDeliverFilePaste(batch))
+                OfferFileDelivery(batch, installed, $"{failure}，请恢复原窗口后重新交付，或放弃");
         }
-        finally { Interlocked.Exchange(ref batch.Queued, 0); }
+        catch (OperationCanceledException) when (batch.Stop?.IsCancellationRequested == true) { }
+        finally { FinishFilePaste(batch); Interlocked.Exchange(ref batch.Queued, 0); }
+    }
+
+    private bool IsPublishedClipboardCurrent(InstalledFiles files) => _clipboard.Sequence == files.Sequence;
+
+    private bool TryClearPublishedClipboard(InstalledFiles files) => _clipboard.TryClear(files.Sequence);
+
+    private void OfferFileDelivery(PasteBatch batch, InstalledFiles installed, string message)
+    {
+        Log(FlyingMouseEvent.ClipboardPasteFailed, batch.Transfer?.Offer, batch.Transfer?.Peer ?? "", FlyingMouseReason.Boundary);
+        Notice("未能在原目标交付 · 文件已接收");
+        ShowDelivery(installed, message);
     }
 
     private async Task PasteToDirectoryAsync(PasteBatch batch, Func<string?> resolve)
@@ -639,24 +673,27 @@ internal sealed class FlyingMouseClipboard : IDisposable
         InstalledFiles? installed = null;
         try
         {
-            if (_disposed || !ReferenceEquals(_pasteBatch, batch) || _clipboard.Sequence != batch.Sequence) return;
+            if (_disposed || !ReferenceEquals(_pasteBatch, batch) || !MatchesFilePasteSequence(batch.Sequence)) return;
             string? directory = resolve();
+            batch.Destination = directory;
+            Log(FlyingMouseEvent.ClipboardPasteQueued, batch.Transfer?.Offer, batch.Transfer?.Peer ?? "",
+                directory is null ? FlyingMouseReason.NotReady : FlyingMouseReason.None);
+            if (!StartFilePaste(batch)) return;
+            if (!batch.Ready.Task.IsCompleted)
+                Notice(directory is null ? "原粘贴目录不可用 · 正在接收文件" : "已记录粘贴目录 · 正在接收文件");
+            installed = await batch.Ready.Task;
+            if (installed is null || !CanDeliverFilePaste(batch)) return;
             if (directory is null)
             {
-                Log(FlyingMouseEvent.ClipboardPasteFailed, batch.Transfer?.Offer, batch.Transfer?.Peer ?? "", FlyingMouseReason.NotReady);
-                Notice("无法读取粘贴的目标目录，请在可写文件夹中重试");
+                OfferFileDelivery(batch, installed, "无法读取原粘贴目录，请选择保存位置或放弃");
                 return;
             }
-            batch.Destination = directory;
-            Log(FlyingMouseEvent.ClipboardPasteQueued, batch.Transfer?.Offer, batch.Transfer?.Peer ?? "");
-            if (!batch.Ready.Task.IsCompleted) Notice("已记录粘贴目录 · 正在接收文件");
-            installed = await batch.Ready.Task;
-            if (installed is null || _disposed) return;
             using var hold = _cache.Hold(installed.Directory);
+            var token = batch.Stop?.Token ?? default;
             await Task.Run(() =>
             {
                 using var pin = FlyingMouseDragFiles.PinDirectory(directory);
-                FlyingMouseDragFiles.CopyLocalTo(installed.Paths, directory, default);
+                return FlyingMouseDragFiles.CopyLocalTo(installed.Paths, directory, token);
             });
             if (installed.Published && ReferenceEquals(_installedFiles, installed) && _clipboard.Sequence == installed.Sequence)
             {
@@ -675,6 +712,11 @@ internal sealed class FlyingMouseClipboard : IDisposable
             Log(FlyingMouseEvent.ClipboardPasteCopied, batch.Transfer?.Offer, batch.Transfer?.Peer ?? "");
             Notice("跨机剪贴板文件已复制到目标目录");
         }
+        catch (Exception e) when (ClipboardError(e) && batch.Stop?.IsCancellationRequested == true)
+        {
+            if (installed is not null) ReclaimFiles(installed);
+            if (e is IOException { InnerException: OperationCanceledException }) Notice(e.Message);
+        }
         catch (Exception e) when (ClipboardError(e))
         {
             Log(FlyingMouseEvent.ClipboardPasteFailed, batch.Transfer?.Offer, batch.Transfer?.Peer ?? "", error: e);
@@ -687,6 +729,7 @@ internal sealed class FlyingMouseClipboard : IDisposable
         }
         finally
         {
+            FinishFilePaste(batch);
             batch.Destination = null;
             Interlocked.Exchange(ref batch.Queued, 0);
         }
@@ -695,15 +738,10 @@ internal sealed class FlyingMouseClipboard : IDisposable
     private void ForgetInstalled(InstalledFiles installed)
     {
         if (ReferenceEquals(_installedFiles, installed)) _installedFiles = null;
-        if (_pasteBatch is { } batch && batch.Ready.Task.IsCompletedSuccessfully && ReferenceEquals(batch.Ready.Task.Result, installed))
+        if (_pasteBatch is { Operation: var operation } batch && operation == Guid.Empty && batch.Ready.Task.IsCompletedSuccessfully && ReferenceEquals(batch.Ready.Task.Result, installed))
             _pasteBatch = null;
-        if (!installed.Relay && _latest?.Path == Path.Combine(installed.Directory, "bundle.zip")) { _latest = null; _offered.Clear(); }
     }
-    private void ReclaimFiles(InstalledFiles installed)
-    {
-        if (installed.Relay) FlyingMouseClipboardCache.Remove(Path.Combine(installed.Directory, "items"));
-        else _cache.Retire(installed.Directory);
-    }
+    private void ReclaimFiles(InstalledFiles installed) => _cache.Retire(installed.Directory);
 
     private void DeliverFiles()
     {
@@ -732,18 +770,13 @@ internal sealed class FlyingMouseClipboard : IDisposable
                     if (installed.Published && ReferenceEquals(_installedFiles, installed))
                     {
                         ForgetInstalled(installed);
-                        if (_clipboard.TryClear(installed.Sequence)) _observed = _retrySequence = _clipboard.Sequence;
+                        if (TryClearPublishedClipboard(installed)) _observed = _retrySequence = _clipboard.Sequence;
                     }
                     _ = Task.Run(() =>
                     {
                         if (accepted && !save)
                         {
-                            if (installed.Relay) _cache.ReclaimItemsAfterReadGrace(installed.Directory);
-                            else
-                            {
-                                _cache.RetireArchive(installed.Directory);
-                                _cache.ReclaimAfterReadGrace(installed.Directory);
-                            }
+                            _cache.ReclaimAfterReadGrace(installed.Directory);
                         }
                         else ReclaimFiles(installed);
                         hold.Dispose();

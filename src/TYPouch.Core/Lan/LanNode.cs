@@ -230,6 +230,8 @@ public sealed class LanNode : IAsyncDisposable
             using var client = await ConnectAsync(peer, linked.Token);
             using var cancelSocket = linked.Token.Register(client.Dispose);
             var stream = client.GetStream(); var offer = Frame("files", id, peer.Id);
+            // A waiting offer can be promoted later, so include the computer name in every file offer.
+            offer.ComputerName = Environment.MachineName;
             offer.Forced = forced; offer.Entries = manifest.Entries.ToArray();
             Report(peer, id, false, manifest, 0, "Waiting");
             await LanWire.WriteAsync(stream, offer, linked.Token);
@@ -288,7 +290,11 @@ public sealed class LanNode : IAsyncDisposable
                 LanWire.ValidateId(request.Id); LanWire.ValidateId(request.SenderId);
                 if (request.RecipientId != Id) throw new InvalidDataException("This endpoint is a different stable device.");
                 if ((request.Name == null || request.Name.Length > 128) || request.Port is < 1 or > 65535) throw new InvalidDataException("Invalid sender descriptor.");
-                var peer = new LanPeer(request.SenderId, request.Name, ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString(), request.Port, DateTimeOffset.UtcNow);
+                var peer = new LanPeer(request.SenderId, request.Name, ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString(), request.Port, DateTimeOffset.UtcNow)
+                {
+                    Host = request.Type == "files" && request.ComputerName is { Length: > 0 and <= 128 } computerName && !string.IsNullOrWhiteSpace(computerName)
+                        ? computerName : null
+                };
                 NotifyPeer(peer);
                 // Control requests bypass file identity locks and reserved file slots.
                 if (request.Type == "force")
@@ -389,7 +395,7 @@ public sealed class LanNode : IAsyncDisposable
         {
             Report(peer, offer.Id, true, manifest, 0, "Waiting");
             ReceiveDecision? decision;
-            if (offer.Forced) decision = new ReceiveDecision(DefaultReceiveDirectory);
+            if (offer.Forced) decision = new ReceiveDecision(SafePaths.SenderDirectory(DefaultReceiveDirectory, peer));
             else
             {
                 transfer.CancelAfter(TimeSpan.FromMinutes(10));
@@ -409,7 +415,7 @@ public sealed class LanNode : IAsyncDisposable
                         offer.Forced = true; _transferModes[(peer.Id, offer.Id, true)] = true;
                         choiceLifetime.Cancel();
                         try { await choice.WaitAsync(choiceLifetime.Token); } catch (OperationCanceledException) { }
-                        decision = new ReceiveDecision(DefaultReceiveDirectory);
+                        decision = new ReceiveDecision(SafePaths.SenderDirectory(DefaultReceiveDirectory, peer));
                     }
                     else decision = await choice;
                 }

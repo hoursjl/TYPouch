@@ -39,11 +39,13 @@ internal sealed class FlyingMouseNativeDrag : IFlyingMouseNativeDragSession
     private int _threadId;
     public Task<DragDropEffects> Completion => _completion.Task;
     public bool MatchesTarget(FlyingMouseDropPoint point) => _target?.Matches(point) == true;
-    internal FlyingMouseNativeDrag(Task<string[]> files, CancellationToken token, Func<(int X, int Y)>? pointer = null)
+    internal FlyingMouseNativeDrag(Task<string[]> files, CancellationToken token, Func<(int X, int Y)>? pointer = null,
+        FlyingMouseDropTargetAnchor? target = null)
     {
         _stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         _source = new(_stop.Token);
         _pointer = pointer;
+        _target = target;
         _messageHook = NormalizeMouseMessage;
         var thread = new Thread(() => Run(files)) { IsBackground = true, Name = "FlyingMouse.NativeDrop" };
         thread.SetApartmentState(ApartmentState.STA); thread.Start();
@@ -55,7 +57,7 @@ internal sealed class FlyingMouseNativeDrag : IFlyingMouseNativeDragSession
     }
     public void CaptureRelease(int? x = null, int? y = null)
     {
-        if (_dropPosition is not null) return;
+        if (_target is not null || _dropPosition is not null) return;
         if (x is { } px && y is { } py) _dropPosition = new(px, py);
         else if (_pointer is { } pointer) { var position = pointer(); _dropPosition = new(position.X, position.Y); }
         else if (GetCursorPos(out var position)) _dropPosition = new(position.X, position.Y);

@@ -59,8 +59,8 @@ internal sealed partial class FlyingMouseDragCopy
             {
                 var socket = await listener.AcceptTcpClientAsync(token);
                 if (_controller.Adapter?.Contains(((IPEndPoint)socket.Client.RemoteEndPoint!).Address) != true) { socket.Dispose(); continue; }
-                if (Interlocked.Increment(ref _connections) > 2) { Interlocked.Decrement(ref _connections); socket.Dispose(); continue; }
-                _ = ReceiveBundleAsync(socket, token);
+                if (Interlocked.Increment(ref _dataHandshakes) > 4) { Interlocked.Decrement(ref _dataHandshakes); socket.Dispose(); continue; }
+                _ = DispatchDataAsync(socket, token);
             }
         }
         catch (Exception e) when (Error(e)) { if (!token.IsCancellationRequested) { Log(FlyingMouseEvent.DragFailed, e); Notice("跨机拖放监听中断"); } }
@@ -160,23 +160,67 @@ internal sealed partial class FlyingMouseDragCopy
             { if (ReferenceEquals(operation, _operation)) { Log(FlyingMouseEvent.DragFailed, e); Cancel(); Notice("拖放中转校验或接收失败"); } });
         }
     }
-    private async Task ReceiveBundleAsync(TcpClient socket, CancellationToken token)
+    private async Task DispatchDataAsync(TcpClient socket, CancellationToken token)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token); deadline.CancelAfter(TimeSpan.FromMinutes(10));
-        FlyingMouseChannel? channel = null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromMinutes(10));
+        bool handshaking = true;
+        bool diagnostic = false;
+        try
+        {
+            using var greeting = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            greeting.CancelAfter(TimeSpan.FromSeconds(5));
+            using var channel = await FlyingMouseChannel.OpenDataAsync(socket, _controller.Identity!, Host, true, greeting.Token).ConfigureAwait(false);
+            var frame = await channel.ReceiveAsync(greeting.Token).ConfigureAwait(false);
+
+            // Dispatch authenticated frames before reserving a drag transfer slot.
+            Interlocked.Decrement(ref _dataHandshakes);
+            handshaking = false;
+            diagnostic = frame.Kind == FlyingMouseOnlineDiagnostics.RequestKind;
+            if (diagnostic)
+            {
+                int active = Interlocked.Increment(ref _diagnosticConnections);
+                try
+                {
+                    if (active != 1) return;
+                    greeting.CancelAfter(TimeSpan.FromSeconds(5));
+                    await _controller.OnlineDiagnostics.ServeAsync(channel, frame, greeting.Token).ConfigureAwait(false);
+                }
+                finally { Interlocked.Decrement(ref _diagnosticConnections); }
+                return;
+            }
+
+            int transfers = Interlocked.Increment(ref _connections);
+            try
+            {
+                if (transfers <= 2)
+                    await ReceiveBundleAsync(channel, frame, deadline.Token, greeting.Token).ConfigureAwait(false);
+            }
+            finally { Interlocked.Decrement(ref _connections); }
+        }
+        catch (Exception error) when (Error(error))
+        {
+            if (!diagnostic && !token.IsCancellationRequested) Log(FlyingMouseEvent.DragFailed, error);
+        }
+        finally
+        {
+            if (handshaking) Interlocked.Decrement(ref _dataHandshakes);
+            socket.Dispose();
+        }
+    }
+
+    private async Task ReceiveBundleAsync(FlyingMouseChannel channel, FlyingMouseFrame frame, CancellationToken token, CancellationToken greeting)
+    {
         Destination? destination = null;
         CancellationTokenSource? claimedOperation = null;
         try
         {
-            channel = await FlyingMouseChannel.OpenDataAsync(socket, _controller.Identity!, Host, true, deadline.Token);
-            using var greeting = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token); greeting.CancelAfter(TimeSpan.FromSeconds(5));
-            var frame = await channel.ReceiveAsync(greeting.Token);
             if (frame.Kind == "drag-native-data")
-            { await ReceiveNativeAsync(channel, frame.Body, deadline.Token); return; }
+            { await ReceiveNativeAsync(channel, frame.Body, token); return; }
             var claim = frame.Body.Deserialize<DragReceive>() ?? throw new InvalidDataException();
             if (!ValidReceive(claim)) throw new InvalidDataException("拖放数据大小或摘要无效。");
             if (frame.Kind == "drag-data" && Host && _desktop is IFlyingMouseNativeDragDesktop)
-            { await ReceiveRelayAsync(channel, claim, deadline.Token); return; }
+            { await ReceiveRelayAsync(channel, claim, token); return; }
             Incoming? incoming = null; CancellationToken operationToken = default; string directory = "";
             // The control offer can be in the UI queue while the independent TLS handshake completes.
             for (int attempt = 0; attempt < 50 && incoming is null; attempt++)
@@ -195,10 +239,10 @@ internal sealed partial class FlyingMouseDragCopy
                     if (Host) directory = _downloadDirectory;
                     else { destination = _destination; _destination = null; }
                 });
-                if (incoming is null) await Task.Delay(40, greeting.Token);
+                if (incoming is null) await Task.Delay(40, greeting);
             }
             if (incoming is null) throw new AuthenticationException("拖放接收票据已过期或被使用。");
-            using var operation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, operationToken);
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(token, operationToken);
             using var lease = await Task.Run(() => _cache.Allocate(), operation.Token);
             if (!Host) directory = lease.Path;
             string path = Path.Combine(directory, "bundle.zip");
@@ -233,6 +277,6 @@ internal sealed partial class FlyingMouseDragCopy
             if (claimedOperation is not null) await _ui.InvokeAsync(() =>
             { if (ReferenceEquals(claimedOperation, _operation)) Cancel(); });
         }
-        finally { destination?.Pin.Dispose(); channel?.Dispose(); socket.Dispose(); Interlocked.Decrement(ref _connections); }
+        finally { destination?.Pin.Dispose(); }
     }
 }

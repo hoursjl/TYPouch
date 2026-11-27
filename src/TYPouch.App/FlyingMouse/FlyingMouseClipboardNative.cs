@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Windows.Interop;
 using TYPouch.FlyingMouse;
@@ -9,8 +10,11 @@ namespace TYPouch.App.FlyingMouse;
 internal interface IFlyingMouseClipboard
 {
     uint Sequence { get; }
+    bool HasFiles => false;
     ClipboardSnapshot? Read(uint expected);
     Task<ClipboardSnapshot?> ReadAsync(uint expected, CancellationToken token) => Task.FromResult(Read(expected));
+    async Task<(ClipboardSnapshot? Snapshot, uint Sequence)> ReadVersionedAsync(uint expected, CancellationToken token)
+        => (await ReadAsync(expected, token), expected);
     bool TryWrite(ClipboardSnapshot snapshot, uint expected);
     bool TryClear(uint expected) => false;
     Task<IFlyingMouseClipboardWrite> PrepareAsync(ClipboardSnapshot snapshot, CancellationToken token) =>
@@ -26,7 +30,8 @@ internal sealed class FlyingMouseClipboardWrite(IFlyingMouseClipboard clipboard,
 // Only explicit native formats cross the wire; OLE objects are never deserialized.
 internal sealed class FlyingMouseClipboardNative : IFlyingMouseClipboard, IDisposable
 {
-    private FlyingMouseClipboardReader? _reader;
+    private FlyingMouseClipboardReader? _reader, _shellReader;
+    private bool _oleInitialized;
     private bool _listening;
     internal event Action? Changed;
 
@@ -50,23 +55,52 @@ internal sealed class FlyingMouseClipboardNative : IFlyingMouseClipboard, IDispo
     };
     private static readonly uint Exclude = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
     private static readonly uint Effect = RegisterClipboardFormat("Preferred DropEffect");
+    private static readonly uint[] ShellFileFormats =
+    [RegisterClipboardFormat("Shell IDList Array"), RegisterClipboardFormat("FileNameW"), RegisterClipboardFormat("FileName")];
     public uint Sequence => GetClipboardSequenceNumber();
+
+    internal Task<IntPtr> PublishShellFilesAsync(FlyingMouseShellClipboardData data, uint expected, CancellationToken token) =>
+        (_shellReader ??= new(() => new FlyingMouseClipboardNative())).RunAsync(backend =>
+        {
+            var native = (FlyingMouseClipboardNative)backend;
+            if (!native._oleInitialized) native._oleInitialized = OleInitialize(IntPtr.Zero) >= 0;
+            if (!native._oleInitialized || token.IsCancellationRequested || native.Sequence != expected || OleSetClipboard(data) < 0)
+                return IntPtr.Zero;
+            return OleIsCurrentClipboard(data) == 0 ? GetClipboardOwner() : IntPtr.Zero;
+        }, token);
+
+    internal bool IsShellOwner(IntPtr owner) => GetClipboardOwner() == owner &&
+        IsClipboardFormatAvailable(unchecked((ushort)FlyingMouseShellClipboardData.Exclude));
+
+    internal bool TryClearShellFiles(IntPtr owner)
+    {
+        if (!OpenClipboard(_window.Handle)) return false;
+        try { return IsShellOwner(owner) && EmptyClipboard(); }
+        finally { CloseClipboard(); }
+    }
+    public bool HasFiles => !IsClipboardFormatAvailable(Exclude) && IsClipboardFormatAvailable(15);
     public Task<ClipboardSnapshot?> ReadAsync(uint expected, CancellationToken token) =>
         (_reader ??= new(() => new FlyingMouseClipboardNative())).ReadAsync(expected, token);
     public Task<IFlyingMouseClipboardWrite> PrepareAsync(ClipboardSnapshot snapshot, CancellationToken token)
     {
         IntPtr owner = _window.Handle;
-        return (_reader ??= new(() => new FlyingMouseClipboardNative())).RunAsync(_ => Prepare(snapshot, owner), token);
+        return (_reader ??= new(() => new FlyingMouseClipboardNative())).RunAsync(_ => Prepare(snapshot, owner, token), token);
     }
-    public ClipboardSnapshot? Read(uint expected)
+    public Task<(ClipboardSnapshot? Snapshot, uint Sequence)> ReadVersionedAsync(uint expected, CancellationToken token) =>
+        (_reader ??= new(() => new FlyingMouseClipboardNative())).RunAsync(
+            backend => ((FlyingMouseClipboardNative)backend).ReadVersioned(expected), token);
+    public ClipboardSnapshot? Read(uint expected) => ReadVersioned(expected).Snapshot;
+    private (ClipboardSnapshot? Snapshot, uint Sequence) ReadVersioned(uint expected)
     {
         if (!OpenClipboard(_window.Handle)) throw new System.Runtime.InteropServices.ExternalException("剪贴板暂时被其他应用占用。");
         try
         {
-            if (Sequence != expected || IsClipboardFormatAvailable(Exclude)) return null;
+            if (Sequence != expected || IsClipboardFormatAvailable(Exclude)) return (null, expected);
             if (IsClipboardFormatAvailable(15))
             {
-                IntPtr drop = GetClipboardData(15); uint count = DragQueryFile(drop, uint.MaxValue, null, 0);
+                IntPtr drop = GetClipboardData(15);
+                if (drop == IntPtr.Zero) throw new ExternalException("剪贴板文件列表暂不可用。");
+                uint count = DragQueryFile(drop, uint.MaxValue, null, 0);
                 if (count is 0 or > ClipboardBundle.MaxEntries) throw new InvalidDataException("剪贴板文件超过 4096 项。");
                 var paths = new string[count];
                 for (uint i = 0; i < count; i++)
@@ -75,7 +109,8 @@ internal sealed class FlyingMouseClipboardNative : IFlyingMouseClipboard, IDispo
                     if (length is 0 or > 30000) throw new InvalidDataException("剪贴板文件路径无效。");
                     var text = new StringBuilder((int)length + 1); DragQueryFile(drop, i, text, (uint)text.Capacity); paths[i] = text.ToString();
                 }
-                return Sequence == expected ? new(ClipboardKind.Files, new Dictionary<string, byte[]>(), paths) : null;
+                // Rendering CF_HDROP can advance the sequence while this thread owns the clipboard lock.
+                return (new(ClipboardKind.Files, new Dictionary<string, byte[]>(), paths), Sequence);
             }
             var result = new Dictionary<string, byte[]>(); long total = 0;
             foreach (var (name, format) in Formats)
@@ -99,7 +134,7 @@ internal sealed class FlyingMouseClipboardNative : IFlyingMouseClipboard, IDispo
                 catch (InvalidDataException) when (name is "dib" or "dibv5" or "png") { continue; }
                 total += bytes.Length; result.Add(name, bytes);
             }
-            return result.Count > 0 && Sequence == expected ? new(ClipboardKind.Content, result, []) : null;
+            return (result.Count > 0 && Sequence == expected ? new(ClipboardKind.Content, result, []) : null, expected);
         }
         finally { CloseClipboard(); }
     }
@@ -114,7 +149,7 @@ internal sealed class FlyingMouseClipboardNative : IFlyingMouseClipboard, IDispo
         try { return Sequence == expected && EmptyClipboard(); }
         finally { CloseClipboard(); }
     }
-    private static IFlyingMouseClipboardWrite Prepare(ClipboardSnapshot snapshot, IntPtr owner)
+    private static IFlyingMouseClipboardWrite Prepare(ClipboardSnapshot snapshot, IntPtr owner, CancellationToken token = default)
     {
         var prepared = new List<(uint Format, IntPtr Handle)>();
         try
@@ -134,12 +169,62 @@ internal sealed class FlyingMouseClipboardNative : IFlyingMouseClipboard, IDispo
                 byte[] paths = Encoding.Unicode.GetBytes(string.Join('\0', snapshot.Paths) + "\0\0");
                 byte[] drop = new byte[20 + paths.Length]; BitConverter.GetBytes(20).CopyTo(drop, 0); BitConverter.GetBytes(1).CopyTo(drop, 16); paths.CopyTo(drop, 20);
                 Prepare(15, drop); Prepare(Effect, BitConverter.GetBytes(1));
+                PrepareShellFileFormats(snapshot.Paths, token, Prepare);
             }
             else foreach (var (name, bytes) in FlyingMouseClipboardImage.Normalize(snapshot.Formats)) { ClipboardBundle.ValidateContent(name, bytes); Prepare(Formats[name], bytes); }
             return new PreparedWrite(owner, prepared);
         }
         catch { foreach (var item in prepared) if (item.Handle != IntPtr.Zero) GlobalFree(item.Handle); throw; }
     }
+    private static void PrepareShellFileFormats(string[] paths, CancellationToken token, Action<uint, byte[]> prepare)
+    {
+        token.ThrowIfCancellationRequested();
+        if (OleInitialize(IntPtr.Zero) < 0) return;
+        IDataObject? data = null;
+        try
+        {
+            // Export Shell metadata eagerly so publication still checks the sequence under the native clipboard lock.
+            // Only self-contained handle formats are exported; file contents remain on disk.
+            data = FlyingMouseShellDropData.Create(paths, token);
+            foreach (uint format in ShellFileFormats)
+            {
+                token.ThrowIfCancellationRequested();
+                var spec = new FORMATETC { cfFormat = unchecked((short)format), dwAspect = DVASPECT.DVASPECT_CONTENT,
+                    lindex = -1, tymed = TYMED.TYMED_HGLOBAL };
+                if (format == 0 || data.QueryGetData(ref spec) != 0) continue;
+                data.GetData(ref spec, out var medium);
+                try
+                {
+                    if (medium.tymed != TYMED.TYMED_HGLOBAL) continue;
+                    ulong length = GlobalSize(medium.unionmember).ToUInt64();
+                    if (length is 0 or > int.MaxValue) continue;
+                    IntPtr pointer = GlobalLock(medium.unionmember);
+                    if (pointer == IntPtr.Zero) continue;
+                    var bytes = new byte[(int)length];
+                    try { Marshal.Copy(pointer, bytes, 0, bytes.Length); }
+                    finally { GlobalUnlock(medium.unionmember); }
+                    prepare(format, bytes);
+                }
+                finally { ReleaseStgMedium(ref medium); }
+            }
+        }
+        catch (Exception e) when (e is ExternalException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // Keep CF_HDROP usable for paths the Shell cannot represent.
+        }
+        finally
+        {
+            if (data is not null) Marshal.ReleaseComObject(data);
+            OleUninitialize();
+        }
+    }
+    [DllImport("ole32.dll")] private static extern int OleInitialize(IntPtr reserved);
+    [DllImport("ole32.dll")] private static extern void OleUninitialize();
+    [DllImport("ole32.dll")] private static extern int OleSetClipboard(IDataObject data);
+    [DllImport("ole32.dll")] private static extern int OleIsCurrentClipboard(IDataObject data);
+    [DllImport("user32.dll")] private static extern IntPtr GetClipboardOwner();
+    [DllImport("ole32.dll")] private static extern void ReleaseStgMedium(ref STGMEDIUM medium);
+
     private sealed class PreparedWrite(IntPtr owner, List<(uint Format, IntPtr Handle)> prepared) : IFlyingMouseClipboardWrite
     {
         public bool TryWrite(uint expected)
@@ -165,7 +250,8 @@ internal sealed class FlyingMouseClipboardNative : IFlyingMouseClipboard, IDispo
     public void Dispose()
     {
         if (_listening) RemoveClipboardFormatListener(_window.Handle);
-        _reader?.Dispose(); _window.Dispose();
+        _reader?.Dispose(); _shellReader?.Dispose(); _window.Dispose();
+        if (_oleInitialized) OleUninitialize();
     }
     [DllImport("user32.dll")] private static extern bool AddClipboardFormatListener(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);

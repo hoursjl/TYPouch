@@ -272,6 +272,7 @@ public sealed partial class LanController : LanObservable, IDisposable
         if (!Path.IsPathFullyQualified(path) || path.StartsWith("\\\\", StringComparison.Ordinal)) throw new ArgumentException("请选择本机接收目录。");
         Preferences.ReceiveDirectory = path;
         if (_node is not null) _node.DefaultReceiveDirectory = path;
+        _nwt?.ConfigureActiveReceive(Preferences.AllowNwtActiveReceive ? path : null);
         SavePreferences();
     }
 
@@ -313,7 +314,7 @@ public sealed partial class LanController : LanObservable, IDisposable
     }
 
     // Validate and persist the complete draft before publishing any changed preferences.
-    public async Task ConfigureReceivingAsync(string directory, bool thirdPartyEnabled, int nativePort, int neiwangtongPort, int ipmsgPort)
+    public async Task ConfigureReceivingAsync(string directory, bool thirdPartyEnabled, bool allowNwtActiveReceive, int nativePort, int neiwangtongPort, int ipmsgPort)
     {
         if (!Path.IsPathFullyQualified(directory) || directory.StartsWith("\\\\", StringComparison.Ordinal)) throw new ArgumentException("请选择本机接收目录。");
         directory = Path.GetFullPath(directory);
@@ -324,10 +325,12 @@ public sealed partial class LanController : LanObservable, IDisposable
         {
             var next = System.Text.Json.JsonSerializer.Deserialize<LanPreferences>(System.Text.Json.JsonSerializer.Serialize(Preferences))!;
             next.ReceiveDirectory = directory; next.ThirdPartyEnabled = thirdPartyEnabled;
+            next.AllowNwtActiveReceive = thirdPartyEnabled && allowNwtActiveReceive;
             next.NativePort = nativePort; next.NeiwangtongPort = neiwangtongPort; next.IpmsgPort = ipmsgPort;
             _storage.SavePreferences(next);
             Preferences = next;
             if (_node is not null) _node.DefaultReceiveDirectory = directory;
+            if (thirdPartyEnabled) _nwt?.ConfigureActiveReceive(next.AllowNwtActiveReceive ? directory : null);
             if (!thirdPartyEnabled && _ipmsg is not null)
             {
                 var adapter = _ipmsg; _ipmsg = null;
@@ -370,6 +373,7 @@ public sealed partial class LanController : LanObservable, IDisposable
     private void StartNwt()
     {
         var adapter = new NwtAdapter(Preferences.DeviceId, Preferences.Name, Preferences.NeiwangtongPort);
+        if (Preferences.AllowNwtActiveReceive) adapter.ConfigureActiveReceive(Preferences.ReceiveDirectory);
         adapter.PeerSeen += QueuePeer;
         adapter.OnMessage = ReceiveMessageAsync;
         adapter.AcceptOffer = ReceiveOfferAsync;
@@ -610,7 +614,11 @@ public sealed partial class LanController : LanObservable, IDisposable
             if (record.State == "Completed" && progress.State != "Completed") continue;
             if (record.State is "SenderCanceled" or "ReceiverCanceled" && progress.State != "Completed") continue;
             var now = DateTimeOffset.UtcNow;
-            if (_samples.TryGetValue(id, out var sample) && now > sample.At && progress.Bytes >= sample.Bytes)
+            if (progress.BytesPerSecond is { } measuredRate)
+            {
+                record.Rate = measuredRate;
+            }
+            else if (_samples.TryGetValue(id, out var sample) && now > sample.At && progress.Bytes >= sample.Bytes)
             {
                 var rate = (progress.Bytes - sample.Bytes) / (now - sample.At).TotalSeconds;
                 record.Rate = record.Rate <= 0 ? rate : record.Rate * .5 + rate * .5;

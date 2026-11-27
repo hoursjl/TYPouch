@@ -21,41 +21,15 @@ internal enum FlyingMouseEvent
     ClipboardState, ClipboardOffered, ClipboardRequested, ClipboardSending, ClipboardSent,
     ClipboardReceiving, ClipboardVerified, ClipboardApplied, ClipboardBusy, ClipboardCancelled, ClipboardFailed,
     DragArmed, DragActivated, DragDestination, DragCopied, DragCancelled, DragFailed, DragRetry, DragVerified,
-    ClipboardPasteQueued, ClipboardPasteCopied, ClipboardPasteFailed,
-    InputStateReconciled, ClipboardPasteSkipped, InputPermissionChanged
+    ClipboardPasteQueued, ClipboardPasteCopied, ClipboardPasteFailed, ClipboardPasteDispatched,
+    InputStateReconciled, ClipboardPasteSkipped, InputPermissionChanged,
+    ClipboardMarkerPublished, ClipboardMarkerReceived, ClipboardDemandSent, ClipboardDemandReceived, ClipboardDemandRejected, ClipboardPastePublished
 }
 public enum FlyingMouseReason
 {
     None, User, NotReady, Boundary, Cancelled, Timeout, HookUnavailable, HookStopped, QueueFull,
     QueueTimeout, LocalInput, Recovery, DesktopChanged, SessionChanged, PowerChanged, DisplayChanged,
     RouteFailed, Stale, Busy, PermissionChanged, Network, LayoutChanged, Peer, Settings, Screenshot, ReleaseFailed, PointerUnconfirmed
-}
-internal sealed class FlyingMouseNativeFailure(int nativeCode) : InvalidOperationException("Windows refused input injection.")
-{ internal int NativeCode { get; } = nativeCode; }
-internal enum FlyingMouseLogProfile { Release, Test }
-internal sealed record FlyingMouseDiagnosticContext
-{
-    public string Local { get; init; } = "";
-    public string Peer { get; init; } = "";
-    public string Target { get; init; } = "";
-    public Guid Operation { get; init; }
-    public Guid Session { get; init; }
-    public long Generation { get; init; }
-    public long Layout { get; init; }
-    public long Value { get; init; }
-    public long Count { get; init; }
-    public long Elapsed { get; init; }
-    public long QueueSamples { get; init; }
-    public long QueueP50Microseconds { get; init; }
-    public long QueueP95Microseconds { get; init; }
-    public long QueueP99Microseconds { get; init; }
-    public long QueueMaxMicroseconds { get; init; }
-    public int QueuePeak { get; init; }
-    public int Flags { get; init; }
-    public int X { get; init; }
-    public int Y { get; init; }
-    public int Width { get; init; }
-    public int Height { get; init; }
 }
 
 // Only typed metadata enters the bounded queue; hooks never perform file I/O.
@@ -144,7 +118,7 @@ internal sealed class FlyingMouseDiagnostics : IDisposable
     private static bool Essential(FlyingMouseEvent kind) => kind is FlyingMouseEvent.Started or FlyingMouseEvent.Stopped or
         FlyingMouseEvent.Connected or FlyingMouseEvent.Disconnected or FlyingMouseEvent.PairFailed or FlyingMouseEvent.SharingStarted or
         FlyingMouseEvent.Suspended or FlyingMouseEvent.Revoked or FlyingMouseEvent.SwitchFailed or FlyingMouseEvent.HeartbeatTimeout or
-        FlyingMouseEvent.InputFailed or FlyingMouseEvent.InputReleaseFailed or FlyingMouseEvent.InputPermissionChanged or FlyingMouseEvent.NetworkFailed or FlyingMouseEvent.ClipboardFailed or FlyingMouseEvent.ClipboardPasteFailed or
+        FlyingMouseEvent.InputFailed or FlyingMouseEvent.InputReleaseFailed or FlyingMouseEvent.InputPermissionChanged or FlyingMouseEvent.NetworkFailed or FlyingMouseEvent.ClipboardFailed or FlyingMouseEvent.ClipboardPasteCopied or FlyingMouseEvent.ClipboardPasteFailed or
         FlyingMouseEvent.DragActivated or FlyingMouseEvent.DragCopied or FlyingMouseEvent.DragCancelled or FlyingMouseEvent.DragFailed or FlyingMouseEvent.DragRetry or FlyingMouseEvent.DragVerified or
         FlyingMouseEvent.ControlGranted or FlyingMouseEvent.SwitchCompleted or FlyingMouseEvent.GrantAcknowledged or FlyingMouseEvent.ReleaseAcknowledged or
         FlyingMouseEvent.InputStateReconciled or FlyingMouseEvent.MemberResumed;

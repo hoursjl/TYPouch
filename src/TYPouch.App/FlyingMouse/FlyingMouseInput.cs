@@ -53,7 +53,7 @@ public sealed class FlyingMouseInput : IDisposable
     private volatile int _groupCount = 1, _activeGroup;
     private volatile bool _groupKeysEnabled;
     private FlyingMouseRoute? _pendingSwitchRoute;
-    private volatile GestureRecognizer _recognizer = new();
+    private volatile GestureRecognizer? _recognizer = null;
     private long _processed, _injected, _lastSummary;
     private readonly HashSet<int> _physicalKeys = [];
     private readonly Dictionary<int, (bool Queued, long Generation)> _keyOwners = [];
@@ -153,13 +153,19 @@ public sealed class FlyingMouseInput : IDisposable
                 _switchShortcuts = new(ParseSwitch(pref.SwitchLeftShortcut), ParseSwitch(pref.SwitchRightShortcut));
             }
             catch (ArgumentException) { _switchShortcuts = new(null, null); }
+            // Keep gesture switching out of release builds while preserving its implementation.
+#if FLYING_MOUSE_GESTURES
             _recognizer = new(_controller.Preferences.Left, _controller.Preferences.Right);
+            bool gestures = _controller.Preferences.ExperimentalGestures;
+#else
+            bool gestures = false;
+#endif
             _groupCount = _controller.DeviceGroups.Count; _activeGroup = _controller.ActiveGroup;
             _groupKeysEnabled = _controller.Enabled && _controller.Preferences.Host && _groupCount > 1;
             bool blocked = _controller.InputBlocked;
             _route = new(!blocked && _controller.Sharing, !blocked && _controller.Receiving,
                 _controller.CurrentTarget != _controller.LocalId, _controller.Switching,
-                _controller.Preferences.ExperimentalGestures, _controller.Preferences.Keyboard, _controller.RouteGeneration,
+                gestures, _controller.Preferences.Keyboard, _controller.RouteGeneration,
                 _controller.Preferences.GestureButton is >= 1 and <= 5 ? _controller.Preferences.GestureButton : 3,
                 _controller.PointerWatchdog);
         }
@@ -518,15 +524,15 @@ public sealed class FlyingMouseInput : IDisposable
                     if (generation != packet.Route.Generation)
                     {
                         generation = packet.Route.Generation;
-                        buffer = new(_recognizer); strokeRoute = null;
+                        buffer = _recognizer is { } current ? new(current) : null; strokeRoute = null;
                     }
                     int gestureButton = packet.GestureButton is >= 1 and <= 5 ? packet.GestureButton : packet.Route.GestureButton;
-                    if (packet.Stroke && (packet.Kind == InputKind.Move || (packet.Kind == InputKind.Button && packet.Code == gestureButton)))
+                    if (_recognizer is { } recognizer && packet.Stroke && (packet.Kind == InputKind.Move || (packet.Kind == InputKind.Button && packet.Code == gestureButton)))
                     {
                         var point = new GesturePoint(packet.X, packet.Y, packet.Time);
                         var kind = packet.Kind == InputKind.Move ? StrokeEventKind.Move : packet.Up ? StrokeEventKind.Up : StrokeEventKind.Down;
                         if (kind == StrokeEventKind.Down)
-                        { buffer = new(_recognizer); strokeRoute = packet.Route; strokeButton = gestureButton; currentPoint = lastPoint = point; }
+                        { buffer = new(recognizer); strokeRoute = packet.Route; strokeButton = gestureButton; currentPoint = lastPoint = point; }
                         // Remote hover follows the hand immediately; only the gesture button is buffered.
                         if (packet.Route.Remote && kind == StrokeEventKind.Move)
                         {
@@ -623,7 +629,7 @@ public sealed class FlyingMouseInput : IDisposable
                     if (_disposed) return;
                     if (ReferenceEquals(route, _route))
                     {
-                        if (desktop && route.Receiving) SetRemoteInputPermission(_native.ForegroundBlocksInput());
+                        if (desktop && route.Receiving) SetRemoteInputPermission(_native.ForegroundBlocksInput() && !_controller.AdministratorInputReady);
                         if (!desktop) FailRoute("输入桌面已切换 · 等待自动恢复", route);
                         else if (_controller.InputTimedOut()) FailRoute("输入心跳超时 · 已恢复本机输入", route);
                         else if (route.PointerWatchdog?.IsOverdue(Environment.TickCount64) == true)
@@ -682,10 +688,16 @@ public sealed class FlyingMouseInput : IDisposable
         if (!_native.DesktopAvailable()) { FailLocal("锁屏或安全桌面 · 等待自动恢复"); throw new InvalidOperationException("当前桌面不接受飞鼠输入。"); }
         try
         {
-            if (_controller.RemoteInputPermissionRestricted) SetRemoteInputPermission(_native.ForegroundBlocksInput());
-            if (input.Kind == InputKind.Key && !_controller.RemoteInputPermissionRestricted && ConsumeRemotePaste(input.Code, input.Up)) return;
+            bool higher = _native.ForegroundBlocksInput();
             var before = input.Kind == InputKind.Move ? _native.PointerDesktop() : null;
-            _native.Inject(input.Kind, input.Code, input.X, input.Y, input.Up, input.Extended, false);
+            bool relayed = _controller.RelayInputToAdministratorHost(input, higher);
+            SetRemoteInputPermission(higher && !relayed);
+            if (!higher)
+            {
+                if (input.Kind == InputKind.Key && ConsumeRemotePaste(input.Code, input.Up)) return;
+                _native.Inject(input.Kind, input.Code, input.X, input.Y, input.Up, input.Extended, false);
+            }
+            else if (!relayed) return;
             Interlocked.Increment(ref _injected);
             var direction = _remoteEdge.Observe(before, input.X, input.Y, _route.Generation, Environment.TickCount64,
                 input.Kind == InputKind.Move && _controller.HostAutomaticEdgeSwitch, EdgeNeutral(), _controller.HostEdgeSwitchThreshold);

@@ -47,7 +47,7 @@ internal sealed partial class FlyingMouseDragCopy : IDisposable
     private TaskCompletionSource<bool>? _ready;
     private TaskCompletionSource<ClipboardBundle>? _download;
     private bool _preparing, _activated, _handoff, _leftSource, _dropping, _disposed, _copyStarted;
-    private int _connections;
+    private int _connections, _dataHandshakes, _diagnosticConnections;
     private string _networkAddress = "";
     private long _expires;
     private object? _connectionSession;

@@ -169,7 +169,7 @@ function Write-ModelFilesInclude([object[]]$Packs, [string]$PayloadRoot, [string
         $source = Join-Path $PayloadRoot ('data\models\' + $relative)
         $directory = [IO.Path]::GetDirectoryName($relative)
         $pascalRelative = $relative.Replace("'", "''")
-        $lines.Add(('Source: "{0}"; DestDir: "{{app}}\data\models\{1}"; Flags: ignoreversion uninsneveruninstall; Check: NeedsModelFile(''{2}'', ''{3}'')' -f
+        $lines.Add(('Source: "{0}"; DestDir: "{{app}}\data\models\{1}"; Flags: ignoreversion uninsneveruninstall; Tasks: offlinetranslation; Check: NeedsModelFile(''{2}'', ''{3}'')' -f
             $source, $directory.Replace('{', '{{'), $pascalRelative, $entry.SHA256.ToLowerInvariant()))
     }
     [IO.File]::WriteAllLines($Destination, $lines, [Text.UTF8Encoding]::new($true))
@@ -189,7 +189,7 @@ $previousVersion = $projectXml.SelectSingleNode('/Project/PropertyGroup/Version'
 $versionProperty = if ($Channel -eq 'Stable') { 'StableVersion' } else { 'TestVersion' }
 $version = ([version]$projectXml.SelectSingleNode("/Project/PropertyGroup/$versionProperty").InnerText).ToString(3)
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'App project Version must be major.minor.patch.' }
-# Full and Light from one invocation share a version; a later package never reuses it.
+# All installers from one invocation share the selected release version.
 $projectText = [IO.File]::ReadAllText($project)
 $values = @{ Version = $version; FileVersion = "$version.0"; AssemblyVersion = "$version.0";
     InformationalVersion = $version; ReleaseChannel = $Channel; ReleaseDate = (Get-Date -Format 'yyyy-MM-dd') }
@@ -216,7 +216,7 @@ if ([IO.File]::ReadAllText($userGuide) -notmatch ('(?m)^适用版本：\s*' + [r
 
 $modelPacks = @()
 if ($Variant -ne 'Light') { $modelPacks = @(Get-ValidatedModelPacks $ModelDirectory) }
-if ([string]::IsNullOrWhiteSpace($OcrDirectory)) { throw 'OcrDirectory is required for both OCR-enabled variants.' }
+if ([string]::IsNullOrWhiteSpace($OcrDirectory)) { throw 'OcrDirectory is required for the bundled or optional offline OCR component.' }
 $ocrRoot = [IO.Path]::GetFullPath($OcrDirectory)
 if ($ocrRoot -notmatch '^[a-zA-Z]:\\' -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($ocrRoot)).DriveType -eq [IO.DriveType]::Network) {
     throw 'OcrDirectory must be local.'
@@ -243,6 +243,19 @@ foreach ($required in @('python.exe', 'python312._pth', 'site\rapidocr_onnxrunti
 foreach ($file in Get-ChildItem -LiteralPath $ocrRoot -File -Recurse) {
     if ($file.FullName -ne $ocrManifestPath -and -not $ocrPaths.Contains($file.FullName)) { throw "Undeclared OCR file: $($file.Name)" }
 }
+# Screenshot OCR accepts PNG only; exclude unused video and AVIF codecs after input validation.
+$ocrExcluded = @('site/cv2/opencv_videoio_ffmpeg4110_64.dll',
+    'site/PIL/_avif.cp312-win_amd64.pyd', 'site/PIL/AvifImagePlugin.py')
+$ocrPayloadEntries = @($ocrMetadata.files | Where-Object { $_.path.Replace('\', '/') -notin $ocrExcluded })
+[long]$ocrExcludedBytes = 0
+foreach ($entry in $ocrMetadata.files) {
+    if ($entry.path.Replace('\', '/') -in $ocrExcluded) { $ocrExcludedBytes += $entry.bytes }
+}
+$ocrMetadata.files = $ocrPayloadEntries
+$ocrManifestBytes = [Text.UTF8Encoding]::new($false).GetBytes(($ocrMetadata | ConvertTo-Json -Depth 12))
+$manifestHasher = [Security.Cryptography.SHA256]::Create()
+try { $ocrReleaseHash = ([BitConverter]::ToString($manifestHasher.ComputeHash($ocrManifestBytes))).Replace('-', '') }
+finally { $manifestHasher.Dispose() }
 Assert-PackTree $engineRoot
 $engineMetadata = Get-Content -LiteralPath (Join-Path $engineRoot 'manifest.json') -Raw | ConvertFrom-Json
 foreach ($name in @('Everything.exe', 'Everything.lng', 'License.txt', 'Everything-Setup.exe')) {
@@ -278,7 +291,7 @@ $publishArgs = @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-
     '--artifacts-path', (Join-Path $stage 'build'), '-o', $publish, '--nologo',
     '-p:UseAppHost=true', '-p:PublishSingleFile=false', '-p:PublishTrimmed=false',
     '-p:DebugType=None', '-p:DebugSymbols=false', '-p:Deterministic=true', '-p:ContinuousIntegrationBuild=true',
-    "-p:PathMap=$repoRoot=/_/src")
+    "-p:PathMap=$repoRoot=/_/src", "-p:OcrManifestSHA256=$ocrReleaseHash")
 & dotnet @publishArgs 2>&1 | Tee-Object -FilePath $publishLog | ForEach-Object { Write-Output $_ }
 if ($LASTEXITCODE -ne 0) { throw "Publish failed ($LASTEXITCODE). Log: $publishLog" }
 foreach ($required in @('TYPouch.exe', 'TYPouch.dll', 'TYPouch.deps.json', 'TYPouch.runtimeconfig.json',
@@ -286,6 +299,48 @@ foreach ($required in @('TYPouch.exe', 'TYPouch.dll', 'TYPouch.deps.json', 'TYPo
     if (-not (Test-Path -LiteralPath (Join-Path $publish $required) -PathType Leaf)) {
         throw "Self-contained publish is incomplete: $required"
     }
+}
+
+if ($Format -ne 'Unpacked') {
+    Write-Output "STAGE=input-host-publish VERSION=$version"
+    $inputPayload = Join-Path $stage 'input-host-payload'
+    $inputProject = Join-Path $repoRoot 'src/TYPouch.FlyingMouse.InputHost/TYPouch.FlyingMouse.InputHost.csproj'
+    $inputSource = Join-Path (Split-Path -Parent $inputProject) 'Bootstrap.cpp'
+    $inputPublishArgs = @('publish', $inputProject, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
+        '--artifacts-path', (Join-Path $stage 'input-build'), '-o', $inputPayload, '--nologo',
+        '-p:DebugType=None', '-p:DebugSymbols=false', "-p:Version=$version", "-p:PathMap=$repoRoot=/_/src")
+    & dotnet @inputPublishArgs 2>&1 | Tee-Object -FilePath (Join-Path $stage 'input-host-publish.log')
+    if ($LASTEXITCODE -ne 0) { throw 'Administrator input worker publish failed.' }
+    foreach ($required in @('TYPouch.FlyingMouse.InputHost.exe', 'TYPouch.FlyingMouse.InputHost.dll',
+            'TYPouch.FlyingMouse.InputHost.runtimeconfig.json', 'TYPouch.FlyingMouse.Core.dll', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $inputPayload $required) -PathType Leaf)) {
+            throw "Administrator input worker publish is missing $required."
+        }
+    }
+    Copy-Item -LiteralPath $productNotices -Destination $inputPayload
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Visual Studio Build Tools with MSVC x64 are required.' }
+    $vsInstall = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $vsInstall) { throw 'Visual Studio Build Tools with MSVC x64 are required.' }
+    $vcvars = Join-Path $vsInstall 'VC/Auxiliary/Build/vcvars64.bat'
+    $launcher = Join-Path $inputPayload 'TYPouch.InputHost.exe'
+    $object = Join-Path $stage 'input-host-bootstrap.obj'
+    Write-Output "STAGE=input-host-bootstrap VERSION=$version"
+    $compile = 'call "{0}" && cl.exe /nologo /std:c++17 /MT /O2 /W4 /WX /DUNICODE /D_UNICODE /Fo"{1}" /Fe"{2}" "{3}" /link /SUBSYSTEM:WINDOWS /MANIFESTUAC:level=asInvoker shell32.lib ole32.lib uuid.lib' -f $vcvars, $object, $launcher, $inputSource
+    & $env:ComSpec /d /c $compile 2>&1 | Tee-Object -FilePath (Join-Path $stage 'input-host-bootstrap.log')
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Administrator input launcher build failed.' }
+    Assert-PackTree $inputPayload
+    Write-Output "STAGE=input-host-installer VERSION=$version"
+    $inputInstaller = Join-Path $repoRoot 'installer/TYPouch.InputHost.iss'
+    $inputCompilerOutput = Join-Path $stage 'input-installer-output'
+    New-Item -ItemType Directory -Path $inputCompilerOutput | Out-Null
+    & $CompilerPath '/Qp' "/DAppVersion=$version" "/DPayloadDirectory=$inputPayload" "/DOutputDirectory=$inputCompilerOutput" $inputInstaller 2>&1 |
+        Tee-Object -FilePath (Join-Path $stage 'input-host-installer.log')
+    $inputInstallerName = "TYPouch-$version-InputHost-Setup-win-x64.exe"
+    $built = Join-Path $inputCompilerOutput $inputInstallerName
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $built -PathType Leaf)) { throw 'Administrator input installer build failed.' }
+    $inputHostHash = (Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash
+    Write-Output "STAGE=input-host-ready VERSION=$version BYTES=$((Get-Item -LiteralPath $built).Length)"
 }
 
 Write-Output 'STAGE=stage-payload'
@@ -311,19 +366,10 @@ foreach ($file in Get-ChildItem -LiteralPath $publish -File -Recurse) {
 # Product notices live at the source root; include this exact file independently of publish content.
 Copy-Item -LiteralPath $productNotices -Destination (Join-Path $payload 'THIRD-PARTY-NOTICES.txt')
 
-# Screenshot OCR accepts PNG only; exclude unused video and AVIF codecs after input validation.
-$ocrExcluded = @('site/cv2/opencv_videoio_ffmpeg4110_64.dll',
-    'site/PIL/_avif.cp312-win_amd64.pyd', 'site/PIL/AvifImagePlugin.py')
-$ocrPayloadEntries = @($ocrMetadata.files | Where-Object { $_.path.Replace('\', '/') -notin $ocrExcluded })
-[long]$ocrExcludedBytes = 0
-foreach ($entry in $ocrMetadata.files) {
-    if ($entry.path.Replace('\', '/') -in $ocrExcluded) { $ocrExcludedBytes += $entry.bytes }
-}
-$ocrMetadata.files = $ocrPayloadEntries
-$ocrManifestBytes = [Text.UTF8Encoding]::new($false).GetBytes(($ocrMetadata | ConvertTo-Json -Depth 12))
 # Both OCR backends share one pinned Python runtime; translation remains independent.
 Write-Output "STAGE=copy-ocr FILES=$($ocrMetadata.files.Count) EXCLUDED_BYTES=$ocrExcludedBytes"
-$ocrDestinationRoot = Join-Path $payload 'Runtime\Ocr'
+$ocrDestinationRoot = if ($Variant -eq 'Light') { Join-Path $stage 'ocr' }
+    else { Join-Path $payload 'Runtime\Ocr' }
 foreach ($entry in $ocrMetadata.files) {
     $source = Get-SafeModelFile $ocrRoot $entry.path
     $destination = Join-Path $ocrDestinationRoot $entry.path
@@ -332,6 +378,16 @@ foreach ($entry in $ocrMetadata.files) {
     if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine $entry.sha256) { throw "OCR changed after validation: $($entry.path)" }
 }
 [IO.File]::WriteAllBytes((Join-Path $ocrDestinationRoot 'ocr-runtime.json'), $ocrManifestBytes)
+if ($Variant -ne 'Full') {
+    # The optional component carries the same validated runtime as the Full payload.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $ocrArchiveName = "TYPouch-$version-OCR-win-x64.zip"
+    $ocrArchive = Join-Path $stage $ocrArchiveName
+    Write-Output "STAGE=archive-ocr FILES=$($ocrMetadata.files.Count)"
+    [IO.Compression.ZipFile]::CreateFromDirectory($ocrDestinationRoot, $ocrArchive, [IO.Compression.CompressionLevel]::Optimal, $false)
+    $ocrArchiveHash = (Get-FileHash -LiteralPath $ocrArchive -Algorithm SHA256).Hash
+}
+
 
 # Copy the exact pinned upstream components, never arbitrary developer binaries.
 New-Item -ItemType Directory -Path (Join-Path $payload 'engine') | Out-Null
@@ -374,14 +430,22 @@ foreach ($packageVariant in $variants) {
         $payload = Join-Path $stage 'payload-light'
         New-Item -ItemType Directory -Path $payload | Out-Null
         foreach ($entry in Get-ChildItem -LiteralPath $fullPayload -Force) {
-            if ($entry.Name -ne 'data') { Copy-Item -LiteralPath $entry.FullName -Destination $payload -Recurse }
+            if ($entry.Name -notin @('data', 'Runtime')) { Copy-Item -LiteralPath $entry.FullName -Destination $payload -Recurse }
+        }
+        $lightRuntime = Join-Path $payload 'Runtime'
+        New-Item -ItemType Directory -Path $lightRuntime | Out-Null
+        foreach ($entry in Get-ChildItem -LiteralPath (Join-Path $fullPayload 'Runtime') -Force) {
+            if ($entry.Name -ne 'Ocr') { Copy-Item -LiteralPath $entry.FullName -Destination $lightRuntime -Recurse }
         }
     }
     $directoryName = "TYPouch-$version-$packageVariant-win-x64-unpacked"
     $installerName = "TYPouch-$version-$packageVariant-Setup-win-x64.exe"
     [IO.File]::WriteAllText((Join-Path $payload 'portable.marker'), "TYPouch portable`n", $utf8)
     $translationNote = 'Translation runtime and both model directions are included for offline use.'
+    $ocrNote = 'Both offline OCR engines are included.'
     if ($packageVariant -eq 'Light') {
+        $ocrNote = "For offline OCR, import $ocrArchiveName in Settings > Screenshot. Existing OCR installations are retained on upgrade."
+        if (Test-Path -LiteralPath (Join-Path $payload 'Runtime\Ocr')) { throw 'Light payload must not contain the OCR runtime.' }
         $translationNote = 'Translation engine is not included. Use Settings to download or import it before translating. Existing installed models are retained on upgrade.'
         if (Test-Path -LiteralPath (Join-Path $payload 'data\models')) { throw 'Light payload must not contain translation model data.' }
     }
@@ -391,6 +455,7 @@ Diagnostic logging: concise by default; enable detailed debug logging in Setting
 
 Start TYPouch.exe from a writable folder. No .NET installation is required.
 $translationNote
+$ocrNote
 The official Everything engine and its initialization component are bundled.
 Existing compatible indexing services are reused without changing their configuration.
 
@@ -459,7 +524,7 @@ SHA256SUMS.txt covers the original payload, excluding this manifest itself.
         if ($packageVariant -eq 'Full') { $includedPacks = $modelPacks }
         Write-ModelFilesInclude $includedPacks $payload $modelInclude
         $compilerArgs = @('/Qp', "/DAppVersion=$version", "/DReleaseChannel=$Channel", "/DPackageVariant=$packageVariant", "/DModelFilesInclude=$modelInclude",
-            "/DPayloadDirectory=$payload", "/DOutputDirectory=$compilerOutput", $installerScript)
+            "/DPayloadDirectory=$payload", "/DOutputDirectory=$compilerOutput", "/DInputHostInstaller=$built", "/DInputHostSHA256=$inputHostHash", $installerScript)
         & $CompilerPath @compilerArgs 2>&1 | Tee-Object -FilePath (Join-Path $stage ("installer-" + $packageVariant + '.log')) | ForEach-Object { Write-Output $_ }
         if ($LASTEXITCODE -ne 0) { throw "Installer compile failed ($LASTEXITCODE). Work: $stage" }
         $builtInstaller = Join-Path $compilerOutput $installerName
@@ -473,6 +538,15 @@ SHA256SUMS.txt covers the original payload, excluding this manifest itself.
         [IO.File]::WriteAllText(($destination + '.sha256'), "$digest  $installerName`n", $utf8)
         Write-Output "STAGE=installer-complete VARIANT=$packageVariant EXE=$destination VERSION=$version BYTES=$((Get-Item -LiteralPath $destination).Length) SHA256=$digest"
     }
+}
+if ($Variant -ne 'Full') {
+    $destination = Join-Path $outputRoot $ocrArchiveName
+    $pendingArchive = $destination + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+    Copy-Item -LiteralPath $ocrArchive -Destination $pendingArchive
+    if (Test-Path -LiteralPath $destination -PathType Leaf) { [IO.File]::Replace($pendingArchive, $destination, [NullString]::Value) }
+    else { [IO.File]::Move($pendingArchive, $destination) }
+    [IO.File]::WriteAllText(($destination + '.sha256'), "$ocrArchiveHash  $ocrArchiveName`n", $utf8)
+    Write-Output "STAGE=ocr-component-complete ZIP=$destination BYTES=$((Get-Item -LiteralPath $destination).Length) SHA256=$ocrArchiveHash"
 }
 if ($Channel -eq 'Stable' -and $Format -ne 'Unpacked') {
     & (Join-Path $repoRoot 'installer/Export-ReleaseHistory.ps1') -ChangeLog $changeLog -OutputDirectory $outputRoot -Version $version

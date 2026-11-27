@@ -34,7 +34,7 @@ public sealed partial class LanController
         var completion = new TaskCompletionSource<ReceiveDecision?>(TaskCreationOptions.RunContinuationsAsynchronously);
         await _dispatcher.InvokeAsync(() =>
         {
-            if (!Enabled || _disposed) { completion.TrySetResult(null); return; }
+            if (!Enabled || _disposed || token.IsCancellationRequested) { completion.TrySetResult(null); return; }
             Seen(offer.Sender);
             record = Records.FirstOrDefault(r => !r.Outgoing && r.IsFile && r.Id == offer.Id && r.PeerId == offer.Sender.Id);
             if (record is null)
@@ -100,7 +100,7 @@ public sealed partial class LanController
         if (!record.CanActivate || _node is null) return;
         var peer = Devices.FirstOrDefault(d => d.Id == record.PeerId)?.Peer ?? throw new InvalidOperationException("无法定位目标设备。");
         if (await _node.PromoteTransferAsync(peer, record.Id, _lifetime.Token))
-        { record.Forced = true; record.Refresh(); Notice = "已主动发送到对方预设目录。"; }
+        { record.Forced = true; record.Refresh(); Notice = "已请求主动发送，接收方无需确认。"; }
         else Notice = "对方已经处理此邀请，按当前接收选择继续。";
     }
 

@@ -36,7 +36,25 @@ public partial class SearchWindow : Window
     private HwndSource? _nativeSource;
     private DispatcherOperation? _deferredResize;
     private DispatcherOperation? _deferredQueryFocus;
-    private CancellationTokenSource? _activationRequest;
+    private const int SearchFocusSettleMs = 120;
+    private readonly IForegroundActivationNative _foreground;
+    private PendingActivation? _activationRequest;
+
+    private sealed class PendingActivation(IntPtr previousForeground, uint? inputTimestamp)
+    {
+        public readonly CancellationTokenSource Lifetime = new(TimeSpan.FromMilliseconds(350));
+        public IntPtr PreviousForeground { get; } = previousForeground;
+        public uint? InputTimestamp { get; } = inputTimestamp;
+        public long? FocusConfirmedAt { get; set; }
+        public bool DeactivationDeferred { get; set; }
+        public bool RecoveryAttempted { get; set; }
+
+        public bool IsSettling => !Lifetime.IsCancellationRequested
+            && (!FocusConfirmedAt.HasValue || Environment.TickCount64 - FocusConfirmedAt.Value < SearchFocusSettleMs);
+
+        public bool MayRecover(uint? currentInput) => IsSettling && !RecoveryAttempted
+            && PreviousForeground != IntPtr.Zero && InputTimestamp.HasValue && currentInput == InputTimestamp;
+    }
     private AppLog? _diagnosticLog;
     private IntPtr _resizeWParam, _resizeLParam;
     private readonly DispatcherTimer _lanSizeSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -84,8 +102,11 @@ public partial class SearchWindow : Window
     // Forward the application's existing bounded log without creating a fallback instance.
     internal AppLog? DiagnosticLog { set { _diagnosticLog = value; LanView.DiagnosticLog = value; } }
 
-    public SearchWindow()
+    public SearchWindow() : this(ForegroundActivation.SystemNative) { }
+
+    internal SearchWindow(IForegroundActivationNative foreground)
     {
+        _foreground = foreground;
         InitializeComponent();
         SourceInitialized += (_, _) =>
         {
@@ -261,47 +282,66 @@ public partial class SearchWindow : Window
     {
         // Ordinary invocation always starts a fresh local search.
         ResetState();
-        PresentWindow();
+        PresentWindow(protectSearchFocus: true);
     }
 
-    private async void PresentWindow()
+    private async void PresentWindow(bool protectSearchFocus = false)
     {
         CancelActivationRequest();
-        var request = _activationRequest = new CancellationTokenSource(TimeSpan.FromMilliseconds(350));
-        var cancellation = request.Token;
-        var foreground = ForegroundActivation.CaptureForeground();
+        var previous = _foreground.ForegroundWindow;
+        var request = _activationRequest = new PendingActivation(previous,
+            protectSearchFocus ? _foreground.LastInputTimestamp : null);
+        var cancellation = request.Lifetime.Token;
         PositionWindow();
         Show();
         Activate();
         FocusManager.SetFocusedElement(this, QueryBox);
         var handle = new WindowInteropHelper(this).Handle;
-        if (!ForegroundActivation.OwnsKeyboard(handle))
-            await ForegroundActivation.RequestAsync(handle, foreground, cancellation);
-        while (ReferenceEquals(_activationRequest, request) && !cancellation.IsCancellationRequested)
+        if (!ForegroundActivation.OwnsKeyboard(handle, _foreground.ForegroundWindow))
+            await ForegroundActivation.RequestAsync(_foreground, handle, previous, cancellation);
+        while (ReferenceEquals(_activationRequest, request) && request.IsSettling)
         {
-            var current = ForegroundActivation.CaptureForeground();
-            if (current != IntPtr.Zero && current != foreground && current != handle) break;
-            if (ForegroundActivation.OwnsKeyboard(handle)) QueueQueryFocus(request);
+            var current = _foreground.ForegroundWindow;
+            if (current != IntPtr.Zero && current != previous && current != handle) break;
+            if (IsActive && ForegroundActivation.OwnsKeyboard(handle, current))
+            {
+                if (!request.FocusConfirmedAt.HasValue || request.DeactivationDeferred) QueueQueryFocus(request);
+            }
+            else if (request.DeactivationDeferred && current == previous && request.MayRecover(_foreground.LastInputTimestamp))
+            {
+                // Recover once if the original window reclaimed activation without new input.
+                request.RecoveryAttempted = true;
+                await ForegroundActivation.RequestAsync(_foreground, handle, previous, cancellation, request.InputTimestamp);
+            }
             await Task.Delay(16);
         }
         if (!ReferenceEquals(_activationRequest, request)) return;
-        if (IsVisible) _diagnosticLog?.TryWrite(AppLogEvent.SearchActivationFailed, AppLogLevel.Warning);
+        var ownsForeground = IsActive && ForegroundActivation.OwnsKeyboard(handle, _foreground.ForegroundWindow);
+        if (IsVisible && (!ownsForeground || !QueryBox.IsKeyboardFocused))
+        {
+            // Detail 1: foreground unavailable. Detail 2: the query box did not receive focus.
+            _diagnosticLog?.TryWrite(AppLogEvent.SearchActivationFailed, AppLogLevel.Warning, detailCode: ownsForeground ? 2 : 1);
+        }
         CancelActivationRequest();
+        if (request.DeactivationDeferred && !ownsForeground) HideOnFocusLoss();
     }
 
-    private void QueueQueryFocus(CancellationTokenSource request)
+    private void QueueQueryFocus(PendingActivation request)
     {
         _deferredQueryFocus?.Abort();
         _deferredQueryFocus = Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
             if (!ReferenceEquals(_activationRequest, request)) return;
-            if (request.IsCancellationRequested) { CancelActivationRequest(); return; }
-            if (IsVisible && IsActive && ForegroundActivation.OwnsKeyboard(new WindowInteropHelper(this).Handle))
+            if (!request.IsSettling) return;
+            if (IsVisible && IsActive && ForegroundActivation.OwnsKeyboard(new WindowInteropHelper(this).Handle, _foreground.ForegroundWindow))
             {
                 // Loaded/layout work must finish before the explicit invocation's final focus.
                 FocusManager.SetFocusedElement(this, QueryBox);
                 Keyboard.Focus(QueryBox);
-                if (QueryBox.IsKeyboardFocused) CancelActivationRequest();
+                if (!QueryBox.IsKeyboardFocused) return;
+                request.FocusConfirmedAt ??= Environment.TickCount64;
+                request.DeactivationDeferred = false;
+                if (!request.InputTimestamp.HasValue) CancelActivationRequest();
             }
         });
     }
@@ -310,8 +350,8 @@ public partial class SearchWindow : Window
     {
         _deferredQueryFocus?.Abort();
         _deferredQueryFocus = null;
-        _activationRequest?.Cancel();
-        _activationRequest?.Dispose();
+        _activationRequest?.Lifetime.Cancel();
+        _activationRequest?.Lifetime.Dispose();
         _activationRequest = null;
     }
 
@@ -1200,10 +1240,24 @@ public partial class SearchWindow : Window
     private void OnDeactivated(object sender, EventArgs e)
     {
         LanView.UpdateReadVisibility();
-        // Keep an explicit invocation alive while Windows is between foreground windows.
-        if (_activationRequest is { IsCancellationRequested: false }
-            && ForegroundActivation.CaptureForeground() == IntPtr.Zero) return;
+        if (_activationRequest is { IsSettling: true } request)
+        {
+            var current = _foreground.ForegroundWindow;
+            var handle = _nativeSource?.Handle ?? IntPtr.Zero;
+            // A Win32 deactivation can precede the new foreground handle becoming visible.
+            if (current == IntPtr.Zero || ((current == request.PreviousForeground || current == handle)
+                && request.MayRecover(_foreground.LastInputTimestamp)))
+            {
+                request.DeactivationDeferred = true;
+                return;
+            }
+        }
         CancelActivationRequest();
+        HideOnFocusLoss();
+    }
+
+    private void HideOnFocusLoss()
+    {
         // LAN stays visible while the user switches to Explorer to prepare a drop.
         if (_mode != SearchMode.Lan && _behavior.CloseOnFocusLoss && !_fileActionActive && _lanDialogDepth == 0 && !ResultContextMenu.IsOpen)
         {

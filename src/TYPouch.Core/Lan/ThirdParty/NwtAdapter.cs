@@ -280,6 +280,11 @@ public sealed partial class NwtAdapter : IAsyncDisposable
         if (session.Identity is null) return;
         switch (packet.Operation)
         {
+            case 0x3eb:
+                var updatedName = packet.GetText("NAME");
+                if (updatedName.Length is < 1 or > 128 || updatedName.Any(char.IsControl)) throw new InvalidDataException("Invalid NWT peer name.");
+                session.Identity = session.Identity with { Name = updatedName };
+                break;
             case 0x3fa:
                 if (!packet.GetText("USER_ID").Equals(session.User, StringComparison.OrdinalIgnoreCase) || packet.GetUInt64("PARAM") != 0)
                     throw new InvalidDataException("NWT READY does not match this session's identity.");
@@ -356,14 +361,22 @@ public sealed partial class NwtAdapter : IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    private XElement ProfileInfo(string root)
+    {
+        var info = new XElement(root, new XElement("NAME", Name), new XElement("GROUP", "TYPouch"));
+        foreach (var name in new[] { "CORPORATION", "DEPARTMENT", "POST", "TEL", "MOBILE", "EMAIL", "SIGN" }) info.Add(new XElement(name, ""));
+        foreach (var name in new[] { "SEX", "SYS_FACE", "STATUS", "ONLINE_POPUP", "HIDE_IP", "COLOR_NAME", "SORT_NAME", "DECORATE_NAME" }) info.Add(new XElement(name, "0"));
+        info.Add(new XElement("ACTIVE_SEND", _activeReceiveRoot is null ? 0 : 1));
+        info.Add(new XElement("USER_FACE", new XAttribute("id", 0), ""));
+        return info;
+    }
+
     private XElement Handshake()
     {
         var feature = new XElement("FEATURE", new XElement("MAJOR", "3"), new XElement("MINOR", "4"), new XElement("BUILD", "0"), new XElement("APP", "1"), new XElement("MSG", "2:1"), new XElement("FILE_TRAN", "1"));
         foreach (var name in new[] { "FOLDER_TRAN", "REMOTE_ASSISTANCE", "FILE_SHARE", "QGROUP", "QGROUP_MSG", "QGROUP_FILE", "QGROUP_FOLDER", "OFFLINE_MSG", "OFFLINE_FILE", "LAN_UPDATE", "HIDE_RECORD" }) feature.Add(new XElement(name, "0"));
-        var info = new XElement("INFO", new XElement("CORP_ID", ""), new XElement("CORP_TIME", "0"), new XElement("NAME", Name), new XElement("GROUP", "TYPouch"));
-        foreach (var name in new[] { "CORPORATION", "DEPARTMENT", "POST", "TEL", "MOBILE", "EMAIL", "SIGN" }) info.Add(new XElement(name, ""));
-        foreach (var name in new[] { "SEX", "SYS_FACE", "STATUS", "ACTIVE_SEND", "ONLINE_POPUP", "HIDE_IP", "COLOR_NAME", "SORT_NAME", "DECORATE_NAME" }) info.Add(new XElement(name, "0"));
-        info.Add(new XElement("USER_FACE", new XAttribute("id", 0), ""));
+        var info = ProfileInfo("INFO");
+        info.AddFirst(new XElement("CORP_ID", ""), new XElement("CORP_TIME", "0"));
         var net = new XElement("NET", new XElement("FILE_TRAN_TCP_PORT", BinaryPrimitives.ReverseEndianness((ushort)FilePort)));
         foreach (var name in new[] { "FILE_TRAN_ENET_PORT", "FOLDER_TRAN_TCP_PORT", "FOLDER_TRAN_ENET_PORT", "FILE_TRAN_TCP_REVERSE_PORT", "FILE_TRAN_ENET_REVERSE_PORT", "FOLDER_TRAN_TCP_REVERSE_PORT", "FOLDER_TRAN_ENET_REVERSE_PORT", "LAN_UPDATE_HTTP_PORT" }) net.Add(new XElement(name, "0"));
         return new("X_HANDSHARK", new XAttribute("docver", 1), feature, info, net);

@@ -16,6 +16,7 @@ public sealed class NwtXmlPacket
     {
         [0x3e8] = "X_HANDSHARK",
         [0x3e9] = "X_CHANGE_STATUS",
+        [0x3eb] = "X_CHANGE_INFO",
         [0x3ec] = "X_SEND_MSG",
         [0x3ed] = "X_SEND_MSG_ACK",
         [0x3ee] = "X_SEND_RECEIPT",

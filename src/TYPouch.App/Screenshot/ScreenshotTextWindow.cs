@@ -19,6 +19,7 @@ internal sealed class ScreenshotTextWindow : Window
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 8, 0, 0) };
     private readonly TextBlock _engineLabel = new() { Name = "OcrEngineLabel", Foreground = Brushes.DimGray, Margin = new(0, 6, 0, 0) };
     private readonly Button _retry;
+    private readonly Button? _ocrSettings;
     private readonly Button _translation;
     private readonly Button _copySource;
     private readonly Button _copyTranslation;
@@ -28,7 +29,7 @@ internal sealed class ScreenshotTextWindow : Window
     public ScreenshotTextWindow(BitmapSource image,
         Func<BitmapSource, CancellationToken, Task<OfflineOcrResult>> recognize,
         Func<string, CancellationToken, Task<string>>? translate, bool translateImmediately,
-        Func<string, Task>? copy = null, Action? openSettings = null)
+        Func<string, Task>? copy = null, Action? openSettings = null, Action? openOcrSettings = null)
     {
         _image = image; _recognize = recognize; _translate = translate;
         _translateImmediately = translateImmediately; _copy = copy ?? CopyTextAsync;
@@ -44,6 +45,11 @@ internal sealed class ScreenshotTextWindow : Window
         _translation = Add(buttons, "OcrTranslate", "离线翻译", () => _ = TranslateAsync());
         _copyTranslation = Add(buttons, "OcrCopyTranslation", "复制译文", () => _ = CopyAsync(true));
         if (openSettings is not null) Add(buttons, "OcrTranslationSettings", "翻译引擎设置", openSettings);
+        if (openOcrSettings is not null)
+        {
+            _ocrSettings = Add(buttons, "OcrPackSettings", "导入 OCR ZIP…", openOcrSettings);
+            _ocrSettings.Visibility = Visibility.Collapsed;
+        }
         var body = new Grid(); body.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new() { Width = new GridLength(1.3, GridUnitType.Star) });
         Grid.SetRow(body, 1); root.Children.Add(body);
@@ -84,6 +90,7 @@ internal sealed class ScreenshotTextWindow : Window
         {
             var result = await _recognize(_image, _lifetime.Token);
             if (_closed) return;
+            if (_ocrSettings is not null) _ocrSettings.Visibility = result.NeedsOcrPack ? Visibility.Visible : Visibility.Collapsed;
             if (!result.Ok) { _status.Text = result.Error ?? "离线文字识别未能完成。"; return; }
             _engineLabel.Text = "识别引擎：" + result.Language;
             _sourceText.Text = result.Text; _translatedText.Clear();

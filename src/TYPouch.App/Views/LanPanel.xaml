@@ -56,7 +56,7 @@
   </Style>
  </UserControl.Resources>
  <Grid>
-  <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+  <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
   <Border BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="0,0,0,1" Padding="6,3,6,7">
    <DockPanel LastChildFill="False">
     <WrapPanel DockPanel.Dock="Left" VerticalAlignment="Center">
@@ -72,7 +72,10 @@
     </WrapPanel>
    </DockPanel>
   </Border>
-  <Grid Grid.Row="1">
+  <TextBlock x:Name="ElevatedDragNotice" Grid.Row="1" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,5"
+             Foreground="{DynamicResource ResultTitleBrush}"
+             Text="TYPouch 正以管理员权限运行。Windows 会阻止普通资源管理器拖入文件，请退出后以普通权限打开 TYPouch。也可以用添加文件按钮发送。" />
+  <Grid Grid.Row="2">
    <Grid.ColumnDefinitions><ColumnDefinition Width="190" MinWidth="150" /><ColumnDefinition Width="*" MinWidth="260" /><ColumnDefinition Width="5" /><ColumnDefinition Width="290" MinWidth="240" /></Grid.ColumnDefinitions>
    <Border BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="0,0,1,0" Background="{DynamicResource WindowBackgroundBrush}">
     <Grid>

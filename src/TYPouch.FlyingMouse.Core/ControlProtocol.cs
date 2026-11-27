@@ -62,7 +62,7 @@ public sealed class LayoutPublication(SignedLayout layout)
 
 public enum InputKind { Move, Button, Wheel, Key }
 public sealed record ControlInput(Guid GroupId, long LayoutVersion, string LayoutDigest, Guid Epoch,
-    long Sequence, string Target, InputKind Kind, int Code, int X, int Y, bool Up, bool Extended = false);
+    long Sequence, string Target, InputKind Kind, int Code, int X, int Y, bool Up, bool Extended = false, AdministratorInputProof? AdministratorProof = null);
 public sealed class ControlLease(string host, string local, Guid group, long version, string digest, Guid epoch, long now, bool keyboard = true)
 {
     private readonly object _gate = new();

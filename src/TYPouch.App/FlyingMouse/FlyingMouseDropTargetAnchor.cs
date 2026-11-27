@@ -18,6 +18,12 @@ internal sealed class FlyingMouseDropTargetAnchor
         if (window == IntPtr.Zero || root == IntPtr.Zero || thread == 0 || !ScreenToClient(window, ref point)) return null;
         return new(window, root, process, thread, point);
     }
+    internal static FlyingMouseDropTargetAnchor? CaptureForPaste(int x, int y, IntPtr root, IntPtr focus, int process)
+    {
+        var target = Capture(x, y);
+        return target is not null && target._root == root && target._process == process &&
+            (target._window == focus || IsChild(focus, target._window)) ? target : null;
+    }
     internal bool Matches(FlyingMouseDropPoint point) => point.Window == _window && point.Root == _root && point.Process == _process;
     internal bool Alive => IsWindow(_window) && GetAncestor(_window, 2) == _root &&
         GetWindowThreadProcessId(_window, out uint process) == _thread && process == _process;
@@ -34,6 +40,7 @@ internal sealed class FlyingMouseDropTargetAnchor
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr window, ref Point point);

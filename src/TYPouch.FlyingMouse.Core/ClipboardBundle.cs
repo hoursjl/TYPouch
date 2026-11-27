@@ -30,7 +30,7 @@ public sealed record ClipboardBundle(Guid Id, ClipboardKind Kind, string Path, l
                 {
                     token.ThrowIfCancellationRequested(); AssertLocalPath(source);
                     bool folder = Directory.Exists(source);
-                    ValidateName(name);
+                    ValidateName(name, allowShortcuts: true);
                     if (!names.Add(name) || ++count > MaxEntries) throw new InvalidDataException("剪贴板项目重复或超过 4096 项。");
                     var entry = zip.CreateEntry("files/" + name + (folder ? "/" : ""), CompressionLevel.NoCompression);
                     if (folder)
@@ -66,7 +66,7 @@ public sealed record ClipboardBundle(Guid Id, ClipboardKind Kind, string Path, l
         catch { File.Delete(path); throw; }
     }
 
-    public static ClipboardSnapshot Extract(string archive, string directory, ClipboardKind kind, CancellationToken token)
+    public static ClipboardSnapshot Extract(string archive, string directory, ClipboardKind kind, CancellationToken token, bool allowShortcuts = false)
     {
         token.ThrowIfCancellationRequested();
         if (!Enum.IsDefined(kind)) throw new InvalidDataException("未知剪贴板类型。");
@@ -84,7 +84,7 @@ public sealed record ClipboardBundle(Guid Id, ClipboardKind Kind, string Path, l
             token.ThrowIfCancellationRequested();
             if (!entry.FullName.StartsWith(prefix, StringComparison.Ordinal)) throw new InvalidDataException("剪贴板类型不一致。");
             bool folder = entry.FullName.EndsWith('/'); string name = entry.FullName[prefix.Length..].TrimEnd('/');
-            ValidateName(name);
+            ValidateName(name, allowShortcuts);
             if (!names.TryAdd(name, folder) || (entry.ExternalAttributes >> 16 & 0xF000) == 0xA000 || (folder && entry.Length != 0)) throw new InvalidDataException("剪贴板路径重复或包含链接。");
             if (kind == ClipboardKind.Content && (folder || !ContentFormats.Contains(name) || entry.Length > (name is "text" or "html" or "rtf" ? 4 * 1024 * 1024 : MaxContent))) throw new InvalidDataException("剪贴板格式无效。");
             long available = (files ? input.Length : MaxContent) - total;
@@ -151,13 +151,14 @@ public sealed record ClipboardBundle(Guid Id, ClipboardKind Kind, string Path, l
             (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(16)) * System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(20)) > 16000000))
             throw new InvalidDataException("PNG 剪贴板图片无效或过大。");
     }
-    public static void ValidateName(string path)
+    public static void ValidateName(string path, bool allowShortcuts = false)
     {
         if (path.Length is < 1 or > 2000) throw new InvalidDataException("剪贴板路径长度无效。");
         foreach (string part in path.Split('/'))
         {
             string stem = part.Split('.')[0].ToUpperInvariant();
-            if (part.Length is < 1 or > 240 || part is "." or ".." || part.EndsWith('.') || part.EndsWith(' ') || part.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ||
+            if (part.Length is < 1 or > 240 || part is "." or ".." || part.EndsWith('.') || part.EndsWith(' ') ||
+                (!allowShortcuts && part.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) ||
                 part.Any(c => c < 32 || "<>:\"\\|?*".Contains(c)) || stem is "CON" or "PRN" or "AUX" or "NUL" ||
                 (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) && ("123456789¹²³".Contains(stem[3])))) throw new InvalidDataException("剪贴板包含不安全的 Windows 文件名。");
         }

@@ -18,13 +18,15 @@ internal sealed class FlyingMousePeer(FlyingMouseChannel channel)
     internal string ReadyDigest = "";
     internal TaskCompletionSource<bool>? GrantAck;
     internal bool ConfirmsPointerProgress;
+    internal AdministratorInputSender? AdministratorSender;
     internal TaskCompletionSource<bool>? ReleaseAck;
     internal bool Paused;
     internal double Height = .5;
     internal int PendingUi;
 }
 internal sealed record LayoutAck(long Version, string Digest);
-internal sealed record ControlGrant(Guid Epoch, string Digest, string Target, bool Keyboard, double Height, GestureDirection Direction, bool AutomaticEdgeSwitch = false, int EdgeSwitchThreshold = 40);
+internal sealed record ControlGrant(Guid Epoch, string Digest, string Target, bool Keyboard, double Height, GestureDirection Direction, bool AutomaticEdgeSwitch = false, int EdgeSwitchThreshold = 40,
+    ClipboardPreparation? Clipboard = null);
 internal sealed record EdgeSwitchRequest(Guid Epoch, string Digest, string Target, GestureDirection Direction, double Height);
 
 // UI owns configuration; immutable input routes synchronize through InputGate.
@@ -60,6 +62,7 @@ public sealed partial class FlyingMouseController : IDisposable
     private int _handshakes;
     private readonly DispatcherTimer _heartbeat;
     internal FlyingMouseDiagnostics? Diagnostics { get; set; }
+    internal FlyingMouseOnlineDiagnostics OnlineDiagnostics { get; }
     internal void Log(FlyingMouseEvent kind, string peer = "", FlyingMouseReason reason = FlyingMouseReason.None, Exception? error = null, long elapsed = 0)
         => Diagnostics?.Write(kind, new() { Local = LocalId, Peer = peer, Target = CurrentTarget, Session = _epoch,
             Generation = RouteGeneration, Layout = Layout?.Version ?? 0, Elapsed = elapsed,
@@ -175,6 +178,7 @@ public sealed partial class FlyingMouseController : IDisposable
     public FlyingMouseController(Dispatcher dispatcher, string configDirectory)
     {
         _ui = dispatcher; _store = new(configDirectory); _appliedKeyboard = Preferences.Keyboard;
+        OnlineDiagnostics = new(this, dispatcher);
         // Old custom bindings yield their newly reserved group keys to fixed shortcuts.
         bool migrated = false;
         if (FlyingMouseInput.ReservedGroupShortcut(Preferences.SwitchLeftShortcut)) { Preferences.SwitchLeftShortcut = "Ctrl+Alt+Left"; migrated = true; }
@@ -344,6 +348,7 @@ public sealed partial class FlyingMouseController : IDisposable
     }
     public void Stop()
     {
+        OnlineDiagnostics.Reset();
         if (Enabled) Log(FlyingMouseEvent.Stopped);
         _heartbeat.Stop(); _networkStop?.Cancel(); StopTransport("已停止共享");
         _networkStop = null; Status = "未启用"; Notify();
@@ -483,7 +488,7 @@ public sealed partial class FlyingMouseController : IDisposable
                 var frame = await peer.Channel.ReceiveAsync(token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (HandleFastFrame(peer, frame)) continue;
-                if (frame.Kind is "clipboard-state" or "clipboard-offer" or "clipboard-fetch" or "clipboard-prepare" or "clipboard-prepare-cancel")
+                if (frame.Kind is "clipboard-state" or "clipboard-offer" or "clipboard-fetch" or "clipboard-prepare" or "clipboard-prepare-cancel" or "clipboard-shell-files" or "clipboard-paste" or "clipboard-paste-end")
                 {
                     if (Interlocked.Increment(ref peer.PendingUi) > 32) throw new InvalidDataException("控制通知队列已满。");
                     _ = DispatchPeerFrameAsync(peer, frame, lifetime.Token);
@@ -536,11 +541,15 @@ public sealed partial class FlyingMouseController : IDisposable
         try
         {
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            {
                 await peer.Channel.SendAsync("heartbeat", new { Height = PointerHeight?.Invoke() ?? .5,
                     Control = Preferences.Host ? Volatile.Read(ref _controlPresence) : null,
                      PointerProgress = Preferences.Host ? null : GetPointerProgress(peer),
                     AutomaticEdgeSwitch = Preferences.Host && Preferences.AutomaticEdgeSwitch,
                     EdgeSwitchThreshold = Math.Clamp(Preferences.EdgeSwitchThreshold, 10, 300) }, token).ConfigureAwait(false);
+                if (Volatile.Read(ref peer.AdministratorSender) is not null)
+                    await peer.Channel.SendAdministratorPulseAsync(() => CreateAdministratorPulse(peer, false), token).ConfigureAwait(false);
+            }
         }
         catch (Exception e) when (Expected(e))
         { if (!token.IsCancellationRequested) { BlockPeerInput(peer); peer.Channel.Dispose(); } }
@@ -566,7 +575,7 @@ public sealed partial class FlyingMouseController : IDisposable
                     await SwitchAsync(edge.Direction, Math.Clamp(edge.Height, 0, 1), true);
                 });
                 return;
-            case "clipboard-state": case "clipboard-offer": case "clipboard-fetch": case "clipboard-prepare": case "clipboard-prepare-cancel":
+            case "clipboard-state": case "clipboard-offer": case "clipboard-fetch": case "clipboard-prepare": case "clipboard-prepare-cancel": case "clipboard-shell-files": case "clipboard-paste": case "clipboard-paste-end":
                 if (!LayoutReady || (Preferences.Host ? !ActiveMember(id) : !ActiveMember(LocalId))) return;
                 ClipboardMessage?.Invoke(id, frame.Kind, frame.Body); return;
             case "drag-arm": case "drag-disarm": case "drag-activate": case "drag-ready": case "drag-resolve":
@@ -616,15 +625,21 @@ public sealed partial class FlyingMouseController : IDisposable
                 }
                 return;
             case "grant":
+                Guid? administratorChallenge;
+                var grant = frame.Body.Deserialize<ControlGrant>() ?? throw new InvalidDataException();
                 lock (InputGate)
                 {
                 if (Preferences.Host || MemberPaused || InputBlocked || InputReady?.Invoke() != true || InputAvailable?.Invoke() == false || !LayoutReady || Layout?.Host != id) throw new AuthenticationException("本机未允许输入。");
-                var grant = frame.Body.Deserialize<ControlGrant>() ?? throw new InvalidDataException();
                 if (grant.Digest != Layout.Digest || grant.Target != LocalId || grant.Epoch == Guid.Empty || !double.IsFinite(grant.Height)) throw new AuthenticationException("控制权版本或目标无效。");
                 long revision = _authorityRevision + 1;
                 BlockInput();
                 if (_authorityRevision != revision) throw new InvalidOperationException("控制授权已撤销。");
+                // Install the marker before this grant accepts any forwarded paste.
+                if (grant.Clipboard is { } clipboardMarker)
+                    ClipboardMessage?.Invoke(id, "clipboard-prepare", JsonSerializer.SerializeToElement(clipboardMarker));
                 _epoch = grant.Epoch;
+                _administratorRelay = FlyingMouseAdministratorRelay.Connect(LocalId, id);
+                administratorChallenge = _administratorRelay?.Challenge;
                 _hostAutomaticEdgeSwitch = grant.AutomaticEdgeSwitch;
                 _hostEdgeSwitchThreshold = Math.Clamp(grant.EdgeSwitchThreshold, 10, 300);
                 _lease = new(id, LocalId, Layout.GroupId, Layout.Version, Layout.Digest, grant.Epoch, Environment.TickCount64, grant.Keyboard);
@@ -634,11 +649,19 @@ public sealed partial class FlyingMouseController : IDisposable
                 CurrentTarget = LocalId; Status = RemoteInputPermissionRestricted ? "管理员窗口限制远端输入 · 保留当前控制目标" : "主机已切到本机 · 等待键鼠输入"; RouteGeneration++; NotifyRouteChanged(); Notify();
                 Log(FlyingMouseEvent.ControlGranted, id);
                 }
-                await peer.Channel.SendAsync("grant-ack", new { Epoch = _epoch, ConfirmsPointerProgress = true }, token); return;
+                await peer.Channel.SendAsync("grant-ack", new { Epoch = _epoch, ConfirmsPointerProgress = true,
+                    AdministratorChallenge = administratorChallenge }, token); return;
             case "grant-ack":
                 if (Preferences.Host && frame.Body.GetProperty("Epoch").GetGuid() == _epoch)
                 {
                     peer.ConfirmsPointerProgress = frame.Body.TryGetProperty("ConfirmsPointerProgress", out var progress) && progress.ValueKind == JsonValueKind.True;
+                    if (peer.GrantAck is { Task.IsCompleted: false } &&
+                        frame.Body.TryGetProperty("AdministratorChallenge", out var challenge) &&
+                        challenge.ValueKind == JsonValueKind.String && challenge.TryGetGuid(out var nonce) && nonce != Guid.Empty)
+                    {
+                        Volatile.Write(ref peer.AdministratorSender, new(nonce, _epoch));
+                        await peer.Channel.SendAdministratorPulseAsync(() => CreateAdministratorPulse(peer, true), token);
+                    }
                     peer.GrantAck?.TrySetResult(true);
                     Log(FlyingMouseEvent.GrantAcknowledged, id);
                 }
@@ -772,7 +795,7 @@ public sealed partial class FlyingMouseController : IDisposable
             if (_peers.TryGetValue(CurrentTarget, out var previous))
             {
                 previous.ReleaseAck = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                await previous.Channel.SendAsync("release", new { Epoch = _epoch, Automatic = automatic, PrepareClipboard = target == LocalId && !dragging && Preferences.ClipboardFiles }, _networkStop!.Token);
+                await previous.Channel.SendAsync("release", new { Epoch = _epoch, Automatic = automatic, PrepareClipboard = !dragging && Preferences.ClipboardFiles }, _networkStop!.Token);
                 if (!await previous.ReleaseAck.Task.WaitAsync(TimeSpan.FromSeconds(2), _networkStop.Token))
                 { Log(FlyingMouseEvent.SwitchBlocked, reason: FlyingMouseReason.LocalInput); return; }
             }
@@ -781,8 +804,11 @@ public sealed partial class FlyingMouseController : IDisposable
             if (target != LocalId)
             {
                 var peer = _peers[target]; peer.GrantAck = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref peer.AdministratorSender, null);
                 bool keyboard = Preferences.Keyboard;
-                await peer.Channel.SendAsync("grant", new ControlGrant(_epoch, Layout.Digest, target, keyboard, height, direction, Preferences.AutomaticEdgeSwitch, Preferences.EdgeSwitchThreshold), _networkStop!.Token);
+                var clipboard = !dragging && PrepareClipboardHandoff is { } prepare ? await prepare(target, session!.Token) : null;
+                EnsureCurrentSwitch();
+                await peer.Channel.SendAsync("grant", new ControlGrant(_epoch, Layout.Digest, target, keyboard, height, direction, Preferences.AutomaticEdgeSwitch, Preferences.EdgeSwitchThreshold, clipboard), _networkStop!.Token);
                 await peer.GrantAck.Task.WaitAsync(TimeSpan.FromSeconds(2), _networkStop.Token);
                 // Reconcile queued edits against what the receiver actually acknowledged.
                 _appliedKeyboard = keyboard;
@@ -842,6 +868,7 @@ public sealed partial class FlyingMouseController : IDisposable
     }
     private void ForgetPeer(string id, bool active)
     {
+        OnlineDiagnostics.Forget(id);
         _store.State.Peers.RemoveAll(t => t.Fingerprint == id);
         if (active) { _store.State.LayoutEffective = false; _store.State.Pending = null; _publication = null; }
         if (Preferences.Host) EnsureHostGroups(); else _store.State.Layout = null;

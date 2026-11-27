@@ -18,6 +18,7 @@ public sealed class LanPreferences
     public double WindowHeight { get; set; }
     // Third-party protocol adapters are opt-in and remain disabled for legacy configs.
     public bool ThirdPartyEnabled { get; set; }
+    public bool AllowNwtActiveReceive { get; set; }
     public int NativePort { get; set; } = DefaultNativePort;
     public int NeiwangtongPort { get; set; } = DefaultNeiwangtongPort;
     public int IpmsgPort { get; set; } = DefaultIpmsgPort;

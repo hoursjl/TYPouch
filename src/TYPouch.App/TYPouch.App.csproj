@@ -10,20 +10,21 @@
     <AssemblyName>TYPouch</AssemblyName>
     <Product>TYPouch</Product>
     <Title>TYPouch</Title>
-    <TestVersion>0.3.11</TestVersion>
-    <StableVersion>1.0.8</StableVersion>
+    <TestVersion>0.3.23</TestVersion>
+    <StableVersion>1.0.10</StableVersion>
     <ReleaseChannel>Stable</ReleaseChannel>
-    <Version>1.0.8</Version>
-    <FileVersion>1.0.8.0</FileVersion>
-    <AssemblyVersion>1.0.8.0</AssemblyVersion>
-    <InformationalVersion>1.0.8</InformationalVersion>
-    <ReleaseDate>2026-11-21</ReleaseDate>
+    <Version>1.0.10</Version>
+    <FileVersion>1.0.10.0</FileVersion>
+    <AssemblyVersion>1.0.10.0</AssemblyVersion>
+    <InformationalVersion>1.0.10</InformationalVersion>
+    <ReleaseDate>2026-11-26</ReleaseDate>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <AssemblyMetadata Include="ReleaseDate" Value="$(ReleaseDate)" />
     <AssemblyMetadata Include="ReleaseChannel" Value="$(ReleaseChannel)" />
+    <AssemblyMetadata Include="OcrManifestSHA256" Value="$(OcrManifestSHA256)" Condition="'$(OcrManifestSHA256)' != ''" />
     <Resource Include="Assets\AppIcon.ico" />
     <Resource Include="Assets\TrayIcon.ico" />
     <EmbeddedResource Include="Assets\PouchFrames.png" />

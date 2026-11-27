@@ -11,6 +11,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using TYPouch.App.FlyingMouse;
 using TYPouch.App.Lan;
 using TYPouch.App.Search;
 using TYPouch.App.Services;
@@ -39,6 +40,7 @@ public partial class LanPanel : UserControl
     public LanPanel()
     {
         InitializeComponent();
+        if (FlyingMouseForegroundIntegrity.IsCurrentProcessHigh) ElevatedDragNotice.Visibility = Visibility.Visible;
         CommandManager.AddPreviewCanExecuteHandler(this, OnClipboardCanExecute);
         CommandManager.AddPreviewExecutedHandler(this, OnClipboardExecuted);
         IsVisibleChanged += (_, _) =>
@@ -214,7 +216,7 @@ public partial class LanPanel : UserControl
     private void OnReceiveSettings(object sender, RoutedEventArgs e) => Modal(() =>
     {
         var owner = Window.GetWindow(this);
-        var window = LanDialogs.Create(owner, "局域网接收设置", 560, 420);
+        var window = LanDialogs.Create(owner, "文件接收设置", 560, 455);
         var root = new DockPanel { Margin = new Thickness(20) };
         var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var directoryText = new TextBlock { Text = _controller!.Preferences.ReceiveDirectory, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
@@ -224,15 +226,24 @@ public partial class LanPanel : UserControl
             IsChecked = _controller.Preferences.ThirdPartyEnabled,
             Margin = new Thickness(0, 16, 0, 4)
         };
+        var activeReceive = new CheckBox
+        {
+            Content = "允许内网通主动发送文件",
+            IsChecked = _controller.Preferences.AllowNwtActiveReceive,
+            IsEnabled = thirdParty.IsChecked == true,
+            Margin = new Thickness(0, 4, 0, 4)
+        };
+        thirdParty.Checked += (_, _) => activeReceive.IsEnabled = true;
+        thirdParty.Unchecked += (_, _) => activeReceive.IsEnabled = false;
         var hint = new TextBlock
         {
-            Text = "默认关闭，开启后立即连接并发现第三方客户端，关闭立即停止第三方收发。修改端口在下次启动 TYPouch 后生效。内网通使用原生协议和连续三个端口（默认9011–9013）；飞秋/飞鸽使用IPMSG（默认2425）。第三方目前支持短消息和普通文件，目录及免确认主动发送暂不开放。",
+            Text = "开启主动发送后，内网通发来的主动发送文件无需确认，存入默认接收目录下以对方客户端名称命名的子目录。修改端口在下次启动 TYPouch 后生效。",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 11
         };
         var choose = LanDialogs.Button("选择目录…", () =>
         {
-            var dialog = new OpenFolderDialog { Title = "默认接收目录（强制送达直接存入此处）", Multiselect = false };
+            var dialog = new OpenFolderDialog { Title = "默认接收目录（主动发送按发送端电脑名归档）", Multiselect = false };
             if (Directory.Exists(_controller.Preferences.ReceiveDirectory)) dialog.InitialDirectory = _controller.Preferences.ReceiveDirectory;
             if (dialog.ShowDialog(owner) == true) directoryText.Text = dialog.FolderName;
         });
@@ -258,7 +269,7 @@ public partial class LanPanel : UserControl
             {
                 if (!int.TryParse(nativePort.Text, out var native) || !int.TryParse(neiwangtongPort.Text, out var neiwangtong) || !int.TryParse(ipmsgPort.Text, out var ipmsg))
                     throw new ArgumentException("端口必须是数字。");
-                await _controller.ConfigureReceivingAsync(directoryText.Text, thirdParty.IsChecked == true, native, neiwangtong, ipmsg);
+                await _controller.ConfigureReceivingAsync(directoryText.Text, thirdParty.IsChecked == true, activeReceive.IsChecked == true, native, neiwangtong, ipmsg);
                 window.Close();
             }
             catch (Exception ex) when (LanController.Expected(ex)) { ShowError(ex.Message, window); }
@@ -271,6 +282,7 @@ public partial class LanPanel : UserControl
         content.Children.Add(choose);
         content.Children.Add(ports);
         content.Children.Add(thirdParty);
+        content.Children.Add(activeReceive);
         content.Children.Add(hint);
         root.Children.Add(content);
         window.Content = root;

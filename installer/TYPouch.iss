@@ -7,6 +7,12 @@
 #ifndef OutputDirectory
   #error OutputDirectory must be supplied by package.ps1.
 #endif
+#ifndef InputHostSHA256
+  #error InputHostSHA256 must be supplied by package.ps1.
+#endif
+#ifndef InputHostInstaller
+  #error InputHostInstaller must be supplied by package.ps1.
+#endif
 #ifndef PackageVariant
   #define PackageVariant "Full"
 #endif
@@ -52,7 +58,9 @@ OutputBaseFilename=TYPouch-{#AppVersion}-{#PackageVariant}-Setup-win-x64
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+#if PackageVariant == "Full"
 InfoBeforeFile={#PayloadDirectory}\RELEASE-NOTES.txt
+#endif
 UsePreviousTasks=no
 SetupLogging=yes
 DisableWelcomePage=no
@@ -63,10 +71,18 @@ Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"
 [Tasks]
 Name: "autostart"; Description: "登录 Windows 后自动启动 TYPouch"; GroupDescription: "启动选项："
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
+Name: "inputhost"; Description: "允许飞鼠操作管理员窗口（仅需要此功能的从机勾选，安装时需 Windows 管理员授权）"; GroupDescription: "可选组件："; Flags: unchecked
+
+#if PackageVariant == "Full"
+Name: "offlinetranslation"; Description: "安装离线翻译（中英双向）"; GroupDescription: "离线组件："
+Name: "offlineocr"; Description: "安装离线 OCR（识别截图文字）"; GroupDescription: "离线组件："
+#endif
 
 [Files]
-Source: "{#PayloadDirectory}\*"; DestDir: "{app}"; Excludes: "data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#InputHostInstaller}"; DestName: "InputHostSetup.exe"; Flags: dontcopy
+Source: "{#PayloadDirectory}\*"; DestDir: "{app}"; Excludes: "\data,\Runtime\Ocr"; Flags: ignoreversion recursesubdirs createallsubdirs
 #if PackageVariant == "Full"
+Source: "{#PayloadDirectory}\Runtime\Ocr\*"; DestDir: "{app}\Runtime\Ocr"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: offlineocr
   #include ModelFilesInclude
 #endif
 
@@ -93,7 +109,7 @@ Name: "{autodesktop}\TYPouch"; Filename: "{app}\TYPouch.exe"; WorkingDir: "{app}
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TYPouch"; ValueData: """{app}\TYPouch.exe"""; Tasks: autostart
 
 [Run]
-Filename: "{app}\TYPouch.exe"; Description: "运行 TYPouch"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\TYPouch.exe"; Description: "运行 TYPouch"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanStartTYPouchAfterInstall
 
 [Code]
 const
@@ -123,8 +139,18 @@ begin
   end;
 end;
 
+function CanStartTYPouchAfterInstall: Boolean;
+begin
+  { An already elevated Setup has no unelevated original user to launch as. }
+  Result := not IsAdmin;
+end;
+
 procedure InitializeWizard;
 begin
+  { Migrate the previous default Start menu folder while preserving custom names. }
+  if CompareText(WizardForm.GroupEdit.Text, 'TYsearch') = 0 then
+    WizardForm.GroupEdit.Text := '{#ProductName}';
+
   { Read the actual setting so an upgrade respects changes made inside the app. }
   if RegQueryStringValue(HKCU64, UninstallKey, 'InstallLocation', PreviousDirectory) then
     StartupConfigured := RegValueExists(HKCU64, RunKey, StartupName) or
@@ -162,6 +188,13 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if (CurPageID = wpFinished) and IsAdmin and not WizardForm.YesRadio.Visible then
+  begin
+    WizardForm.FinishedLabel.Caption :=
+      '安装已完成。请从开始菜单打开 TYPouch，以便接收资源管理器拖入的文件。';
+    WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
+  end;
+
   { Tasks do not exist in InitializeWizard; apply once after Inno creates them. }
   if (CurPageID = wpSelectTasks) and StartupDefaultPending then
   begin
@@ -195,10 +228,35 @@ begin
       RegDeleteValue(HKCU64, RunKey, Name);
 end;
 
+procedure InstallSelectedInputHost;
+var
+  ExitCode: Integer;
+  Completed: Boolean;
+begin
+  if not WizardIsTaskSelected('inputhost') then Exit;
+  Completed := False;
+  try
+    ExtractTemporaryFile('InputHostSetup.exe');
+    if CompareText(GetSHA256OfFile(ExpandConstant('{tmp}\InputHostSetup.exe')), '{#InputHostSHA256}') = 0 then
+      if ShellExec('runas', ExpandConstant('{tmp}\InputHostSetup.exe'),
+      '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', ExpandConstant('{tmp}'),
+      SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode) then
+      Completed := ExitCode = 0;
+  except
+    Log('Could not start the optional administrator input component setup.');
+  end;
+  if Completed then
+    Log('Optional administrator input component installed.')
+  else
+    SuppressibleMsgBox('管理员输入组件未安装。TYPouch 已安装，可正常使用普通窗口。' + #13#10 +
+      '如果需要控制管理员窗口，可重新运行本安装包并勾选该组件。', mbInformation, MB_OK, IDOK);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
+    InstallSelectedInputHost;
     RemoveOwnedStartup(LegacyStartupName, PreviousDirectory);
     if not WizardIsTaskSelected('autostart') then
       RemoveOwnedStartup(StartupName, PreviousDirectory);

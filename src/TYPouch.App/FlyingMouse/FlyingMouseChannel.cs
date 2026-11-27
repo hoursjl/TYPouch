@@ -7,12 +7,18 @@ using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using TYPouch.FlyingMouse;
 
 namespace TYPouch.App.FlyingMouse;
 
 public sealed record FlyingMouseFrame(long Sequence, string Kind, JsonElement Body);
-internal sealed record FlyingMouseHello(int Version, string Fingerprint, string Name, string Role, string Commitment);
+internal sealed record FlyingMouseHello(int Version, string Fingerprint, string Name, string Role, string Commitment,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] JsonElement DiagnosticProtocol = default)
+{
+    internal int ReadDiagnosticProtocol() => DiagnosticProtocol.ValueKind == JsonValueKind.Number &&
+        DiagnosticProtocol.TryGetInt32(out int version) && version > 0 ? version : 0;
+}
 
 // TLS proves possession, while the comparison ceremony establishes first-use trust.
 public sealed class FlyingMouseChannel : IDisposable
@@ -26,6 +32,7 @@ public sealed class FlyingMouseChannel : IDisposable
     public string PeerFingerprint { get; private set; } = "";
     public string PeerName { get; private set; } = "";
     public string PeerRole { get; private set; } = "";
+    internal int PeerDiagnosticProtocol { get; private set; }
     public string ComparisonCode { get; private set; } = "";
     public string PeerCertificate { get; private set; } = "";
     public CancellationToken Closed => _closed.Token;
@@ -67,13 +74,15 @@ public sealed class FlyingMouseChannel : IDisposable
             if (channel.PeerFingerprint == identity.Fingerprint) throw new AuthenticationException("不能与本机身份配对。");
             channel.PeerCertificate = Convert.ToBase64String(peerCertificate.RawData);
             var nonce = RandomNumberGenerator.GetBytes(32);
-            await channel.SendAsync("hello", new FlyingMouseHello(ProtocolVersion, identity.Fingerprint, Environment.MachineName[..Math.Min(80, Environment.MachineName.Length)], role, PairingProof.Commit(nonce)), timeout.Token);
+            await channel.SendAsync("hello", new FlyingMouseHello(ProtocolVersion, identity.Fingerprint, Environment.MachineName[..Math.Min(80, Environment.MachineName.Length)], role, PairingProof.Commit(nonce),
+                bulk ? default : JsonSerializer.SerializeToElement(FlyingMouseOnlineDiagnostics.Protocol)), timeout.Token);
             var helloFrame = await channel.ReceiveAsync(timeout.Token);
             var hello = helloFrame.Body.Deserialize<FlyingMouseHello>();
             string expectedRole = bulk ? (role == "HostData" ? "MemberData" : "HostData") : (server ? "Host" : "Member");
             if (helloFrame.Kind != "hello" || hello is null || hello.Version != ProtocolVersion || hello.Fingerprint != channel.PeerFingerprint ||
                 hello.Role != expectedRole || hello.Name is not { Length: > 0 and <= 80 }) throw new AuthenticationException("设备身份或协议不匹配，请两端更新至同一测试版本。");
             channel.PeerName = new string(hello.Name.Where(c => !char.IsControl(c)).ToArray()); channel.PeerRole = hello.Role;
+            channel.PeerDiagnosticProtocol = hello.ReadDiagnosticProtocol();
             await channel.SendAsync("reveal", new { Nonce = Convert.ToBase64String(nonce) }, timeout.Token);
             var reveal = await channel.ReceiveAsync(timeout.Token);
             var remoteNonce = Convert.FromBase64String(reveal.Body.GetProperty("Nonce").GetString() ?? "");
@@ -85,6 +94,8 @@ public sealed class FlyingMouseChannel : IDisposable
         catch { channel.Dispose(); throw; }
     }
     public Task SendAsync<T>(string kind, T body, CancellationToken token) => SendCoreAsync(kind, () => (true, body), token);
+    internal Task SendAdministratorPulseAsync(Func<AdministratorInputProof?> create, CancellationToken token) => SendCoreAsync("admin-input-pulse", () =>
+    { var body = create(); return (body is not null, body); }, token);
     internal Task SendInputAsync(Func<ControlInput?> create, CancellationToken token) => SendCoreAsync("input", () =>
     { var body = create(); return (body is not null, body); }, token);
     private async Task SendCoreAsync<T>(string kind, Func<(bool Send, T Body)> create, CancellationToken token)

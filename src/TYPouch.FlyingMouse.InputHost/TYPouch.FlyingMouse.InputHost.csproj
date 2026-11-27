@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TYPouch.FlyingMouse.Core\TYPouch.FlyingMouse.Core.csproj" />
+    <Compile Include="..\TYPouch.App\FlyingMouse\FlyingMouseNative.cs" Link="FlyingMouseNative.cs" />
+    <Compile Include="..\TYPouch.App\FlyingMouse\FlyingMouseForegroundIntegrity.cs" Link="FlyingMouseForegroundIntegrity.cs" />
+    <Compile Include="..\TYPouch.App\FlyingMouse\FlyingMouseNativeFailure.cs" Link="FlyingMouseNativeFailure.cs" />
+  </ItemGroup>
+</Project>
