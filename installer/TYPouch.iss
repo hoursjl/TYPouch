@@ -106,7 +106,7 @@ Name: "{group}\卸载 TYPouch"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\TYPouch"; Filename: "{app}\TYPouch.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TYPouch"; ValueData: """{app}\TYPouch.exe"""; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TYPouch"; ValueData: """{app}\TYPouch.exe"""; Tasks: autostart; Check: not IsOnlineUpdate
 
 [Run]
 Filename: "{app}\TYPouch.exe"; Description: "运行 TYPouch"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanStartTYPouchAfterInstall
@@ -121,6 +121,26 @@ var
   PreviousDirectory: String;
   StartupConfigured: Boolean;
   StartupDefaultPending: Boolean;
+
+function IsOnlineUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:TYPouchUpdate|0}') = '1';
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := IsOnlineUpdate and
+    ((PageID = wpSelectDir) or (PageID = wpSelectProgramGroup) or (PageID = wpSelectTasks));
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if IsOnlineUpdate and ((PreviousDirectory = '') or
+    (CompareText(AddBackslash(PreviousDirectory), AddBackslash(ExpandConstant('{app}'))) <> 0) or
+    not FileExists(ExpandConstant('{app}\TYPouch.exe'))) then
+    Result := '找不到对应的 TYPouch 安装目录，无法执行在线升级。';
+end;
 
 function NeedsModelFile(const Relative, ExpectedSHA256: String): Boolean;
 var
@@ -254,7 +274,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
+  if (CurStep = ssPostInstall) and not IsOnlineUpdate then
   begin
     InstallSelectedInputHost;
     RemoveOwnedStartup(LegacyStartupName, PreviousDirectory);

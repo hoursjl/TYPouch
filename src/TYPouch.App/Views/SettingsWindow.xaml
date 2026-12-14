@@ -201,16 +201,18 @@
     </StackPanel></Border>
     <Border Style="{StaticResource Card}"><StackPanel>
      <DockPanel><Button Content="刷新状态" DockPanel.Dock="Right" Click="RefreshModels_Click"/><TextBlock Text="离线模型" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/></DockPanel>
-     <TextBlock Text="英译中、中译英各一个 ZIP 包，直接导入，无需解压；运行库随包自动安装。" Style="{StaticResource Hint}"/>
+     <TextBlock Text="英译中和中译英可分别在线安装和更新，也可以直接导入 ZIP。运行库随包安装，共用一份。" Style="{StaticResource Hint}"/>
      <ItemsControl x:Name="ModelsList"><ItemsControl.ItemTemplate><DataTemplate><Border BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="0,0,0,1" Padding="0,12"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold"/><TextBlock Text="{Binding Status}" Foreground="{DynamicResource ResultPathBrush}" Margin="0,6,10,0" TextWrapping="Wrap"/>
-       <ProgressBar Height="4" Minimum="0" Maximum="100" Value="{Binding Progress, Mode=OneWay}" Margin="0,9,14,0" Foreground="{DynamicResource AccentBrush}"><ProgressBar.Style><Style TargetType="ProgressBar"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsBusy}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></ProgressBar.Style></ProgressBar>
+       <ProgressBar Height="4" IsIndeterminate="True" Margin="0,9,14,0" Foreground="{DynamicResource AccentBrush}"><ProgressBar.Style><Style TargetType="ProgressBar"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsBusy}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></ProgressBar.Style></ProgressBar>
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"><StackPanel.Style><Style TargetType="StackPanel"><Style.Triggers><DataTrigger Binding="{Binding IsBusy}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers></Style></StackPanel.Style>
-       <Button Content="{Binding ActionLabel}" IsEnabled="{Binding CanAct}" Tag="{Binding Id}" Click="DownloadModel_Click" Margin="0,0,8,0"/><Button Content="导入 ZIP…" Tag="{Binding Id}" Click="ImportModel_Click"/>
+       <Button Content="{Binding ActionLabel}" IsEnabled="{Binding CanAct}" Tag="{Binding Id}" Click="DownloadModel_Click" Margin="0,0,8,0"/>
+       <Button Content="导入 ZIP…" Tag="{Binding Id}" Click="ImportModel_Click" Margin="0,0,8,0"/>
+       <Button Content="删除" IsEnabled="{Binding IsInstalled}" Tag="{Binding Id}" Click="DeleteModel_Click"/>
       </StackPanel>
      </Grid></Border></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-     <TextBlock Text="下载和导入完成后校验 SHA-256。已安装时可删除该方向的翻译包，共用运行库保留；新包可直接导入替换。" Style="{StaticResource Hint}"/>
+     <TextBlock Text="删除只移除所选方向的翻译包，并保留共用运行库。" Style="{StaticResource Hint}"/>
     </StackPanel></Border>
    </StackPanel></ScrollViewer></TabItem>
    <TabItem Header="截图" Tag="&#xE722;"><ScrollViewer TextElement.Foreground="{DynamicResource SearchBoxTextBrush}" VerticalScrollBarVisibility="Auto" Padding="0,0,12,12"><StackPanel>
@@ -237,9 +239,10 @@
       <ComboBoxItem Content="wxOCR" Tag="wx"/>
      </ComboBox>
      <WrapPanel Margin="0,8,0,0">
+      <Button x:Name="UpdateOcrButton" Content="在线安装" Click="UpdateOcr_Click" Margin="0,0,8,0"/>
       <Button x:Name="ImportOcrButton" Content="导入 OCR ZIP…" Click="ImportOcr_Click" Margin="0,0,8,0"/>
-      <TextBlock x:Name="OcrPackStatus" Style="{StaticResource Hint}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
      </WrapPanel>
+     <TextBlock x:Name="OcrPackStatus" Style="{StaticResource Hint}" AutomationProperties.LiveSetting="Polite"/>
      <TextBlock Text="两种引擎均在本机识别。保存后生效；可切换对照文字、空格和标点，识别结果仍可编辑修正。" Style="{StaticResource Hint}"/>
     </StackPanel></Border>
     <Border Style="{StaticResource Card}"><StackPanel>
@@ -251,6 +254,12 @@
    <TabItem Header="关于" Tag="&#xE946;"><ScrollViewer TextElement.Foreground="{DynamicResource SearchBoxTextBrush}" TextElement.FontWeight="Normal" VerticalScrollBarVisibility="Auto" Padding="0,0,12,12"><StackPanel>
     <TextBlock Text="关于" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,20"/>
     <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="TYPouch" FontSize="30" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/><TextBlock x:Name="VersionText" Margin="0,10,0,18" Foreground="{DynamicResource ResultPathBrush}"/>
+     <WrapPanel>
+      <Button x:Name="CheckAppUpdateButton" Content="检查更新" Click="CheckAppUpdate_Click" Margin="0,0,8,0"/>
+      <Button x:Name="InstallAppUpdateButton" Content="下载并更新" Click="InstallAppUpdate_Click" Margin="0,0,8,0" Visibility="Collapsed"/>
+      <Button Content="GitHub 发布页" Click="OpenReleases_Click"/>
+     </WrapPanel>
+     <TextBlock x:Name="AppUpdateStatus" Style="{StaticResource Hint}" Margin="0,8,0,12" AutomationProperties.LiveSetting="Polite"/>
      <TextBlock Margin="0,0,0,16"><Run Text="意见反馈："/><Hyperlink NavigateUri="mailto:13417122@qq.com" RequestNavigate="Feedback_RequestNavigate" Foreground="{DynamicResource AccentBrush}">13417122@qq.com</Hyperlink></TextBlock>
     </StackPanel></Border>
    </StackPanel></ScrollViewer></TabItem>

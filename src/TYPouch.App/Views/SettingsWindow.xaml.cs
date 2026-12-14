@@ -48,6 +48,7 @@ public partial class SettingsWindow : Window
         _skinRoot = Path.GetFullPath(_draft.Config.Appearance.UserSkinDir ?? AppPaths.Current.SkinsDirectory);
         InitializeComponent();
         OcrPackStatus.Text = OfflineOcrService.ResolveRuntime() is null ? "未安装离线 OCR" : "已安装 · 可脱机使用";
+        UpdateOcrButton.Content = OfflineOcrService.ResolveRuntime() is null ? "在线安装" : "在线更新";
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.F1) return;
@@ -98,7 +99,12 @@ public partial class SettingsWindow : Window
             var coverage = await Task.Run(IndexCoverageService.Describe);
             if (!_closed) IndexCoverageText.Text = coverage;
         };
-        Closed += (_, _) => _closed = true;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _updateWork.Cancel();
+            _updateWork.Dispose();
+        };
     }
 
     // The host supplies the actual path for installed and portable configurations.
@@ -319,17 +325,18 @@ public partial class SettingsWindow : Window
     }
     private void DownloadModel_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string id } || _models.FirstOrDefault(m => m.Id == id) is not { CanAct: true } item) return;
-        if (item.IsInstalled)
-        {
-            if (ModelDeleteRequested is null) { SetStatus("翻译包删除尚未接入。", true); return; }
-            try { SetModelStatus(id, "正在删除翻译包…", true); ModelDeleteRequested.Invoke(id); }
-            catch { SetModelStatus(id, "删除未能启动，请重试。"); }
-            return;
-        }
-        if (ModelDownloadRequested is null) { SetStatus("模型下载尚未接入，请联系主程序集成。", true); return; }
-        try { SetModelStatus(id, "等待下载…", true, 0); ModelDownloadRequested.Invoke(id); }
+        if (sender is not Button { Tag: string id } || _models.FirstOrDefault(m => m.Id == id) is not { CanAct: true }) return;
+        if (ModelDownloadRequested is null) { SetStatus("模型下载入口暂不可用。", true); return; }
+        try { SetModelStatus(id, "正在检查 GitHub 组件版本…", true); ModelDownloadRequested.Invoke(id); }
         catch { SetModelStatus(id, "下载未能启动，请重试。"); SetStatus("模型下载未能启动。", true); }
+    }
+    private void DeleteModel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string id } ||
+            _models.FirstOrDefault(m => m.Id == id) is not { IsInstalled: true, IsBusy: false } ||
+            ModelDeleteRequested is null) return;
+        try { SetModelStatus(id, "正在删除翻译包…", true); ModelDeleteRequested.Invoke(id); }
+        catch { SetModelStatus(id, "删除未能启动，请重试。"); }
     }
     private void ImportModel_Click(object sender, RoutedEventArgs e)
     {
@@ -340,28 +347,6 @@ public partial class SettingsWindow : Window
         try { SetModelStatus(id, "正在导入并校验…", true, 0); ModelImportRequested.Invoke(id, dialog.FileName); }
         catch { SetModelStatus(id, "导入未能启动，请重试。"); SetStatus("模型导入未能启动。", true); }
     }
-    private async void ImportOcr_Click(object sender, RoutedEventArgs e)
-    {
-        var picker = new OpenFileDialog { Title = "导入离线 OCR 组件", Filter = "离线 OCR 组件（ZIP）|*.zip", CheckFileExists = true };
-        if (picker.ShowDialog(this) != true) return;
-        ImportOcrButton.IsEnabled = false;
-        OcrPackStatus.Text = "正在导入并校验离线 OCR…";
-        try
-        {
-            await OfflineOcrPack.ImportAsync(picker.FileName, OfflineOcrService.ImportedRuntime, CancellationToken.None);
-            OcrPackStatus.Text = "已导入 · 可脱机使用";
-        }
-        catch (InvalidDataException error)
-        {
-            OcrPackStatus.Text = error.Message;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            OcrPackStatus.Text = "导入失败，请检查 ZIP、目录权限和剩余空间后重试。";
-        }
-        finally { ImportOcrButton.IsEnabled = true; }
-    }
-
     private void RefreshModels_Click(object sender, RoutedEventArgs e) => RequestModelRefresh(true);
     private void RequestModelRefresh(bool showMissing)
     {

@@ -19,6 +19,8 @@ param(
     [ValidateSet('Unpacked', 'Installer', 'All')]
     [string]$Format = 'All',
     [string]$CompilerPath,
+    [switch]$OnlineRelease,
+    [string]$ComponentVersion,
     [switch]$KeepWork
 )
 
@@ -184,6 +186,12 @@ if (-not (Test-Path -LiteralPath $changeLog -PathType Leaf)) { throw 'Missing CH
 if (-not (Test-Path -LiteralPath $userGuide -PathType Leaf)) { throw 'Missing USER_GUIDE.md.' }
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw '.NET 8 SDK is required.' }
 if ($Variant -ne 'Light' -and [string]::IsNullOrWhiteSpace($ModelDirectory)) { throw 'ModelDirectory is required for Full distributions.' }
+if ($OnlineRelease -and ($Channel -ne 'Stable' -or $Variant -ne 'Both' -or $Format -eq 'Unpacked')) {
+    throw 'OnlineRelease requires the stable channel, Both variants and an installer format.'
+}
+if ($ComponentVersion -and (-not $OnlineRelease -or $ComponentVersion -notmatch '\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z')) {
+    throw 'ComponentVersion requires OnlineRelease and a canonical major.minor.patch version.'
+}
 [xml]$projectXml = [IO.File]::ReadAllText($project)
 $previousVersion = $projectXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
 $versionProperty = if ($Channel -eq 'Stable') { 'StableVersion' } else { 'TestVersion' }
@@ -444,7 +452,7 @@ foreach ($packageVariant in $variants) {
     $translationNote = 'Translation runtime and both model directions are included for offline use.'
     $ocrNote = 'Both offline OCR engines are included.'
     if ($packageVariant -eq 'Light') {
-        $ocrNote = "For offline OCR, import $ocrArchiveName in Settings > Screenshot. Existing OCR installations are retained on upgrade."
+        $ocrNote = "Install or update offline OCR in Settings > Screenshot, or import $ocrArchiveName. Existing OCR installations are retained on upgrade."
         if (Test-Path -LiteralPath (Join-Path $payload 'Runtime\Ocr')) { throw 'Light payload must not contain the OCR runtime.' }
         $translationNote = 'Translation engine is not included. Use Settings to download or import it before translating. Existing installed models are retained on upgrade.'
         if (Test-Path -LiteralPath (Join-Path $payload 'data\models')) { throw 'Light payload must not contain translation model data.' }
@@ -550,6 +558,11 @@ if ($Variant -ne 'Full') {
 }
 if ($Channel -eq 'Stable' -and $Format -ne 'Unpacked') {
     & (Join-Path $repoRoot 'installer/Export-ReleaseHistory.ps1') -ChangeLog $changeLog -OutputDirectory $outputRoot -Version $version
+}
+if ($OnlineRelease) {
+    if (-not $ComponentVersion) { $ComponentVersion = $version }
+    & (Join-Path $repoRoot 'installer/Export-OnlineRelease.ps1') -Version $version -ComponentVersion $ComponentVersion `
+        -OutputDirectory $outputRoot -PayloadDirectory $fullPayload -OcrArchive $ocrArchive
 }
 if (-not $KeepWork) {
     $resolvedStage = [IO.Path]::GetFullPath($stage)

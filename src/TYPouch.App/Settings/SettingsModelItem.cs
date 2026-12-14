@@ -15,7 +15,7 @@ internal sealed class SettingsModelItem : INotifyPropertyChanged
     private bool _repair;
     public bool IsInstalled => _installed;
     public bool CanAct => _availabilityKnown && !IsBusy;
-    public string ActionLabel => !_availabilityKnown ? "检测中…" : _installed ? "删除" : _repair ? "重新下载" : "下载";
+    public string ActionLabel => !_availabilityKnown ? "检测中…" : _installed ? "在线更新" : _repair ? "在线修复" : "在线安装";
     public string Status { get => _status; private set { _status = value; Changed(); } }
     public double Progress { get => _progress; private set { _progress = value; Changed(); } }
     public bool IsBusy { get => _isBusy; private set { _isBusy = value; Changed(); } }

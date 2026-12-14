@@ -47,7 +47,7 @@ internal sealed class ScreenshotTextWindow : Window
         if (openSettings is not null) Add(buttons, "OcrTranslationSettings", "翻译引擎设置", openSettings);
         if (openOcrSettings is not null)
         {
-            _ocrSettings = Add(buttons, "OcrPackSettings", "导入 OCR ZIP…", openOcrSettings);
+            _ocrSettings = Add(buttons, "OcrPackSettings", "打开 OCR 设置", openOcrSettings);
             _ocrSettings.Visibility = Visibility.Collapsed;
         }
         var body = new Grid(); body.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });

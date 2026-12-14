@@ -167,7 +167,15 @@ public sealed class OpusModelInstaller
     }
 
     /// <summary>Import a direction ZIP, or a legacy direction folder, without network access.</summary>
-    public async Task ImportAsync(string sourceDir, string id, IProgress<string>? progress = null, CancellationToken ct = default)
+    public Task ImportAsync(string sourceDir, string id, IProgress<string>? progress = null, CancellationToken ct = default) =>
+        ImportCoreAsync(sourceDir, id, null, null, progress, ct);
+
+    public Task ImportReleaseAsync(string archive, string id, string modelSha256, string runtimeSha256,
+        IProgress<string>? progress = null, CancellationToken ct = default) =>
+        ImportCoreAsync(archive, id, modelSha256, runtimeSha256, progress, ct);
+
+    private async Task ImportCoreAsync(string sourceDir, string id, string? modelSha256, string? runtimeSha256,
+        IProgress<string>? progress, CancellationToken ct)
     {
         RequireDirection(id);
         sourceDir = Path.GetFullPath(sourceDir);
@@ -186,10 +194,14 @@ public sealed class OpusModelInstaller
                 sourceDir = File.Exists(Path.Combine(workspace, "model.json")) ? workspace : Path.Combine(workspace, id);
             }
             progress?.Report("阶段：离线校验所选模型包，不连接网络。");
+            if (modelSha256 is not null && !MatchesManifest(sourceDir, modelSha256))
+                throw new InvalidDataException("模型清单与 GitHub 发布目录不一致。");
             await ValidatePackAsync(sourceDir, id, ct).ConfigureAwait(false);
             string? runtime = new[] { Path.Combine(sourceDir, "runtime"), Path.Combine(Path.GetDirectoryName(sourceDir)!, "runtime") }
                 .FirstOrDefault(path => (!archive || Path.GetFullPath(path).StartsWith(workspace! + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     && File.Exists(Path.Combine(path, "model.json")));
+            if (runtimeSha256 is not null && (runtime is null || !MatchesManifest(runtime, runtimeSha256)))
+                throw new InvalidDataException("共用运行库清单与 GitHub 发布目录不一致。");
             var packs = new List<(string Directory, string Id)>();
             if (runtime is not null)
             {
@@ -221,6 +233,12 @@ public sealed class OpusModelInstaller
         }
         catch (InvalidDataException ex) { throw new IOException(ex.Message, ex); }
         finally { ModelManager.TryDelete(workspace); _gate.Release(); }
+    }
+
+    private static bool MatchesManifest(string directory, string expected)
+    {
+        var path = ModelManager.SafeFile(directory, "model.json");
+        return File.Exists(path) && ModelManager.ComputeSha256(path).Equals(expected, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task ValidatePackAsync(string directory, string id, CancellationToken ct)

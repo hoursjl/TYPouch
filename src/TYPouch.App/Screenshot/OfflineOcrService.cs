@@ -69,12 +69,12 @@ internal sealed class OfflineOcrService
             return Failure("离线识别组件和临时目录必须位于本机普通目录，不能使用网络路径或目录链接。");
         var rapid = runtime is not null && Directory.Exists(runtime);
         if (!rapid && (_useDefaultRuntime || runtime is not null))
-            return Failure("离线 OCR 未安装或组件不完整，请在「设置 → 截图」导入离线 OCR ZIP。") with { NeedsOcrPack = true };
+            return Failure("离线 OCR 未安装或组件不完整，请在「设置 → 截图」在线安装或导入 ZIP。") with { NeedsOcrPack = true };
         var executable = rapid ? Path.Combine(runtime!, "python.exe") :
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
         if (rapid && (!LocalNormalPath(runtime!) || !LocalNormalPath(_rapidWorkerPath) || !LocalNormalPath(executable) ||
             !File.Exists(executable) || !File.Exists(_rapidWorkerPath)))
-            return Failure("离线 OCR 组件不完整，请在「设置 → 截图」重新导入。");
+            return Failure("离线 OCR 组件不完整，请在「设置 → 截图」重新安装。");
         if (!rapid && !File.Exists(_helperPath)) return Failure("离线文字识别组件缺失，请重新安装 TYPouch。");
         var source = image.IsFrozen ? image : image.Clone();
         source.Freeze();

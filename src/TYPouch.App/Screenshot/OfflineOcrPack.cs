@@ -27,19 +27,35 @@ internal static class OfflineOcrPack
     internal static bool IsInstalled(string root) => File.Exists(Path.Combine(root, Manifest)) &&
         RequiredFiles.All(file => File.Exists(Path.Combine(root, file)));
 
-    internal static async Task ImportAsync(string archivePath, string destination, CancellationToken token)
+    internal static bool MatchesRelease(string root, string manifestHash, CancellationToken token)
+    {
+        if (!Services.GitHubReleaseFeed.HasManifest(root, Manifest, manifestHash) || !IsInstalled(root)) return false;
+        using var document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, Manifest)));
+        var files = document.RootElement.GetProperty("files").Deserialize<PackFile[]>() ?? throw InvalidPack();
+        foreach (var file in files)
+        {
+            token.ThrowIfCancellationRequested();
+            var path = Path.Combine(root, file.Path);
+            if (!IsLocalNormalPath(path) || !File.Exists(path) || new FileInfo(path).Length != file.Bytes
+                || !TYPouch.Translate.ModelManager.ComputeSha256(path).Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
+    }
+
+    internal static async Task ImportAsync(string archivePath, string destination, CancellationToken token, string? onlineManifestHash = null)
     {
         destination = Path.GetFullPath(destination);
         if (!IsLocalNormalPath(destination)) throw new IOException("离线 OCR 目录必须位于本机普通目录。");
         await RuntimeGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            await Task.Run(() => ExtractAndInstall(archivePath, destination, token), token).ConfigureAwait(false);
+            await Task.Run(() => ExtractAndInstall(archivePath, destination, token, onlineManifestHash), token).ConfigureAwait(false);
         }
         finally { RuntimeGate.Release(); }
     }
 
-    private static void ExtractAndInstall(string archivePath, string destination, CancellationToken token)
+    private static void ExtractAndInstall(string archivePath, string destination, CancellationToken token, string? onlineManifestHash)
     {
         using var input = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length > 512L * 1024 * 1024) throw InvalidPack();
@@ -55,8 +71,11 @@ internal static class OfflineOcrPack
 
         // The manifest is trusted independently of the archive because the payload contains executables.
         string digest = Convert.ToHexString(SHA256.HashData(manifestBytes));
-        if (!digest.Equals(OriginalManifestHash, StringComparison.OrdinalIgnoreCase) &&
-            !digest.Equals(ReleaseManifestHash, StringComparison.OrdinalIgnoreCase))
+        bool trusted = onlineManifestHash is not null
+            ? digest.Equals(onlineManifestHash, StringComparison.OrdinalIgnoreCase)
+            : digest.Equals(OriginalManifestHash, StringComparison.OrdinalIgnoreCase) ||
+                digest.Equals(ReleaseManifestHash, StringComparison.OrdinalIgnoreCase);
+        if (!trusted)
             throw new InvalidDataException("OCR ZIP 不是此版本支持的官方组件包，请使用随 TYPouch 发布的组件 ZIP。");
         using var document = JsonDocument.Parse(manifestBytes);
         if (document.RootElement.GetProperty("id").GetString() != "dual-ocr-v1-win-x64") throw InvalidPack();

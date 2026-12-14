@@ -11,13 +11,13 @@
     <Product>TYPouch</Product>
     <Title>TYPouch</Title>
     <TestVersion>0.3.23</TestVersion>
-    <StableVersion>1.0.10</StableVersion>
+    <StableVersion>1.0.11</StableVersion>
     <ReleaseChannel>Stable</ReleaseChannel>
-    <Version>1.0.10</Version>
-    <FileVersion>1.0.10.0</FileVersion>
-    <AssemblyVersion>1.0.10.0</AssemblyVersion>
-    <InformationalVersion>1.0.10</InformationalVersion>
-    <ReleaseDate>2026-11-26</ReleaseDate>
+    <Version>1.0.11</Version>
+    <FileVersion>1.0.11.0</FileVersion>
+    <AssemblyVersion>1.0.11.0</AssemblyVersion>
+    <InformationalVersion>1.0.11</InformationalVersion>
+    <ReleaseDate>2026-12-14</ReleaseDate>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
   </PropertyGroup>
 

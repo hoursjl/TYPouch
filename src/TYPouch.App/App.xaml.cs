@@ -605,27 +605,45 @@ public partial class App : Application
             await _modelGate.WaitAsync(token);
             entered = true;
             // Progress posts can arrive after a failed import; never replace its terminal status.
-            var progress = new Progress<string>(stage =>
+            IProgress<string> progress = new Progress<string>(stage =>
             {
                 if (!finished && !token.IsCancellationRequested) window.SetModelStatus(id, stage, true);
             });
+            string? version = null;
             if (remove) await Task.Run(() => _models!.RemoveAsync(id, token), token);
             else
             {
                 var installer = new OpusModelInstaller(_models!);
-                if (directory is null) await installer.InstallAsync(id, progress, token);
-                else await installer.ImportAsync(directory, id, progress, token);
+                if (directory is not null) await installer.ImportAsync(directory, id, progress, token);
+                else
+                {
+                    var feed = new GitHubReleaseFeed();
+                    progress.Report("正在检查 GitHub 组件版本…");
+                    var release = await feed.GetComponentAsync(id, token);
+                    version = release.Version.ToString();
+                    if (await Task.Run(() =>
+                        GitHubReleaseFeed.HasManifest(_models!.ModelDirectory(id), "model.json", release.ManifestSha256) &&
+                        GitHubReleaseFeed.HasManifest(_models.ModelDirectory("runtime"), "model.json", release.RuntimeSha256!) &&
+                        _models.Validate(id) == ModelStatus.Valid && _models.Validate("runtime") == ModelStatus.Valid, token))
+                    {
+                        window.SetModelStatus(id, $"已是最新组件 {version}。");
+                        return;
+                    }
+                    progress.Report($"正在下载组件 {version}…");
+                    using var download = await feed.DownloadAsync(release.Archive, progress, token);
+                    await installer.ImportReleaseAsync(download.FilePath, id, release.ManifestSha256, release.RuntimeSha256!, progress, token);
+                }
             }
-            window.SetModelStatus(id, remove ? "已删除 · 可重新下载或导入 ZIP" : "已安装 · 可脱机使用");
+            window.SetModelStatus(id, remove ? "已删除 · 可重新在线安装或导入 ZIP" :
+                version is null ? "已安装 · 可脱机使用" : $"已安装 {version} · 可脱机使用");
             window.SetModelAvailability(id, !remove, false);
             _log?.TryWrite(remove ? AppLogEvent.ModelRemoved : AppLogEvent.ModelInstalled);
             ConfigureWindow();
         }
-        catch (OperationCanceledException) { window.SetModelStatus(id, remove ? "删除已取消。" : "已取消；再次下载可继续。"); }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException
-            or ArgumentException or System.Net.Http.HttpRequestException or TimeoutException or PlatformNotSupportedException)
+        catch (OperationCanceledException) { window.SetModelStatus(id, remove ? "删除已取消。" : "安装已取消。"); }
+        catch (Exception ex) when (SettingsWindow.IsUpdateError(ex) || ex is PlatformNotSupportedException)
         {
-            window.SetModelStatus(id, (remove ? "删除失败：" : "安装失败：") + ex.Message);
+            window.SetModelStatus(id, (remove ? "删除失败：" : "安装失败：") + SettingsWindow.UpdateErrorMessage(ex));
             _log?.TryWrite(AppLogEvent.ModelFailed, AppLogLevel.Warning);
         }
         finally
