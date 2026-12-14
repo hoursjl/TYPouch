@@ -36,6 +36,8 @@ public partial class SettingsWindow : Window
     public event Action? ModelRefreshRequested;
     public event Action? IndexInitializationRequested;
     public event Action? HelpRequested;
+
+    internal void ShowAboutTab() => SettingsTabs.SelectedItem = AboutTab;
     internal string? SearchShortcutNotice { get; set; }
     internal string? ScreenshotShortcutNotice { get; set; }
 

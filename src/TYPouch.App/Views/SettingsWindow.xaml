@@ -251,7 +251,7 @@
      <TextBlock Text="复制、保存和贴图均独立于局域网。可将保存的图片通过现有文件发送入口发给明确选择的联系人。" Style="{StaticResource Hint}"/>
     </StackPanel></Border>
    </StackPanel></ScrollViewer></TabItem>
-   <TabItem Header="关于" Tag="&#xE946;"><ScrollViewer TextElement.Foreground="{DynamicResource SearchBoxTextBrush}" TextElement.FontWeight="Normal" VerticalScrollBarVisibility="Auto" Padding="0,0,12,12"><StackPanel>
+   <TabItem x:Name="AboutTab" Header="关于" Tag="&#xE946;"><ScrollViewer TextElement.Foreground="{DynamicResource SearchBoxTextBrush}" TextElement.FontWeight="Normal" VerticalScrollBarVisibility="Auto" Padding="0,0,12,12"><StackPanel>
     <TextBlock Text="关于" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,20"/>
     <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="TYPouch" FontSize="30" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/><TextBlock x:Name="VersionText" Margin="0,10,0,18" Foreground="{DynamicResource ResultPathBrush}"/>
      <WrapPanel>

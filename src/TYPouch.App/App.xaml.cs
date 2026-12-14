@@ -88,6 +88,7 @@ public partial class App : Application
         _tray.ScreenshotRequested += () => Dispatcher.BeginInvoke(StartScreenshot);
         _tray.FlyingMouseRequested += ShowFlyingMouse;
         _tray.ExitRequested += Shutdown;
+        _tray.AboutRequested += ShowAboutSettings;
         _tray.HelpRequested += ShowHelp;
         _lan = new LanController(Dispatcher, paths.ConfigDirectory, paths.DataDirectory, _log);
         _lan.Notification += (title, body) => { if (_lan.Enabled) _tray?.ShowNotification(title, body); };
@@ -412,11 +413,20 @@ public partial class App : Application
         }
     }
 
-    private void ShowSettings()
+    private void ShowSettings() => ShowSettings(showAbout: false);
+
+    private void ShowAboutSettings() => ShowSettings(showAbout: true);
+
+    private void ShowSettings(bool showAbout)
     {
         if (_capture?.IsActive == true) return;
         SyncAutoStartState();
-        if (_settingsWindow?.IsVisible == true) { _settingsWindow.Activate(); return; }
+        if (_settingsWindow is { IsVisible: true } existingWindow)
+        {
+            if (showAbout) existingWindow.ShowAboutTab();
+            existingWindow.Activate();
+            return;
+        }
         _searchWindow?.Hide();
         var window = new SettingsWindow(_config!);
         if (_flyingMouse is { } controller) window.AttachOnlineDiagnostics(controller);
@@ -435,6 +445,8 @@ public partial class App : Application
         window.IndexInitializationRequested += async () => await EnsureBundledIndexAsync(true);
         window.HelpRequested += ShowHelp;
         window.Closed += (_, _) => { work.Cancel(); if (_settingsWindow == window) _settingsWindow = null; };
+        // Select the requested tab before showing a new settings window.
+        if (showAbout) window.ShowAboutTab();
         window.Show();
     }
 

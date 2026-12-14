@@ -39,6 +39,7 @@ public sealed class TrayIcon : IDisposable
     public event Action? ToggleRequested;
     public event Action? OpenRequested;
     public event Action? ExitRequested;
+    public event Action? AboutRequested;
     public event Action? HelpRequested;
     public event Action? SettingsRequested;
     public event Action? NotificationClicked;
@@ -105,7 +106,9 @@ public sealed class TrayIcon : IDisposable
         exitItem.Click += (_, _) => ExitRequested?.Invoke();
         var settingsItem = new MenuItem { Header = "设置" };
         settingsItem.Click += (_, _) => SettingsRequested?.Invoke();
-        var helpItem = new MenuItem { Header = "关于" };
+        var aboutItem = new MenuItem { Header = "关于" };
+        aboutItem.Click += (_, _) => AboutRequested?.Invoke();
+        var helpItem = new MenuItem { Header = "使用手册" };
         helpItem.Click += (_, _) => HelpRequested?.Invoke();
         var lanItem = new MenuItem { Header = "文件传输" };
         lanItem.Click += (_, _) => LanRequested?.Invoke();
@@ -113,7 +116,7 @@ public sealed class TrayIcon : IDisposable
         screenshotItem.Click += (_, _) => ScreenshotRequested?.Invoke();
         var flyingMouse = new MenuItem { Header = "飞鼠设置" };
         flyingMouse.Click += (_, _) => FlyingMouseRequested?.Invoke();
-        return new ContextMenu { Items = { _toggleItem, screenshotItem, lanItem, flyingMouse, settingsItem, helpItem, new Separator(), exitItem } };
+        return new ContextMenu { Items = { _toggleItem, screenshotItem, lanItem, flyingMouse, settingsItem, aboutItem, helpItem, new Separator(), exitItem } };
     }
 
     public void SetUnread(int unread, int pending)
