@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -28,8 +29,9 @@ internal sealed class FlyingMouseAdministratorRelay(NamedPipeClientStream pipe, 
         return settings?.GetValue("Receiver") as string == receiver ? settings.GetValue("Host") as string : null;
     }
 
-    internal static FlyingMouseAdministratorRelay? Connect(string receiver, string host)
+    internal static FlyingMouseAdministratorRelay? Connect(string receiver, string host, out Exception? failure)
     {
+        failure = null;
         if (AuthorizedHost(receiver) != host) return null;
         using var process = Process.GetCurrentProcess();
         string path = $@"\\.\pipe\TYPouch.FlyingMouse.InputHost.v1.{CurrentUserSid}.{process.SessionId}";
@@ -37,36 +39,41 @@ internal sealed class FlyingMouseAdministratorRelay(NamedPipeClientStream pipe, 
         const uint dataAccess = 0x00100003;
         const uint asynchronousAnonymous = 0x40100000;
         var handle = CreateFile(path, dataAccess, 0, IntPtr.Zero, 3, asynchronousAnonymous, IntPtr.Zero);
-        if (handle.IsInvalid || !IsInstalledServer(handle)) { handle.Dispose(); return null; }
-        var channel = new NamedPipeClientStream(PipeDirection.InOut, true, true, handle);
+        if (handle.IsInvalid)
+        {
+            failure = new Win32Exception(Marshal.GetLastWin32Error(), "Could not open the administrator input pipe.");
+            handle.Dispose();
+            return null;
+        }
+        if (!IsInstalledServer(handle))
+        {
+            failure = new UnauthorizedAccessException("The administrator input pipe server could not be verified.");
+            handle.Dispose();
+            return null;
+        }
+        NamedPipeClientStream? channel = null;
         try
         {
+            channel = new NamedPipeClientStream(PipeDirection.InOut, true, true, handle);
             using var deadline = new CancellationTokenSource(120);
             var challenge = AdministratorInputTransport.ReadChallengeAsync(channel, deadline.Token).GetAwaiter().GetResult();
             return new(channel, challenge);
         }
-        catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or InvalidDataException or TimeoutException or OperationCanceledException or UnauthorizedAccessException)
         {
-            channel.Dispose();
+            failure = error;
+            if (channel is null) handle.Dispose();
+            else channel.Dispose();
             return null;
         }
     }
 
-    internal bool Deliver(AdministratorInputProof proof, bool apply)
+    internal void Deliver(AdministratorInputProof proof, bool apply)
     {
-        if (proof.Challenge != Challenge) return false;
-        try
-        {
-            using var deadline = new CancellationTokenSource(120);
-            AdministratorInputTransport.DeliverAsync(pipe, proof, apply, deadline.Token).GetAwaiter().GetResult();
-            Ready = true;
-            return true;
-        }
-        catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException)
-        {
-            Dispose();
-            return false;
-        }
+        if (proof.Challenge != Challenge) throw new InvalidDataException("The administrator input proof used another challenge.");
+        using var deadline = new CancellationTokenSource(120);
+        AdministratorInputTransport.DeliverAsync(pipe, proof, apply, deadline.Token).GetAwaiter().GetResult();
+        Ready = true;
     }
 
     public void Dispose()

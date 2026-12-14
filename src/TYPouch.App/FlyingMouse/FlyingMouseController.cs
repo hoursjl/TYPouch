@@ -638,7 +638,11 @@ public sealed partial class FlyingMouseController : IDisposable
                 if (grant.Clipboard is { } clipboardMarker)
                     ClipboardMessage?.Invoke(id, "clipboard-prepare", JsonSerializer.SerializeToElement(clipboardMarker));
                 _epoch = grant.Epoch;
-                _administratorRelay = FlyingMouseAdministratorRelay.Connect(LocalId, id);
+                _administratorRelay = FlyingMouseAdministratorRelay.Connect(LocalId, id, out var administratorFailure);
+                if (administratorFailure is not null)
+                    Log(FlyingMouseEvent.AdministratorPipeConnectFailed, id, error: administratorFailure);
+                if (_administratorRelay is not null)
+                    Log(FlyingMouseEvent.AdministratorPipeConnected, id);
                 administratorChallenge = _administratorRelay?.Challenge;
                 _hostAutomaticEdgeSwitch = grant.AutomaticEdgeSwitch;
                 _hostEdgeSwitchThreshold = Math.Clamp(grant.EdgeSwitchThreshold, 10, 300);

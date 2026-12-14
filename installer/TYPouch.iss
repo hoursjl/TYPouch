@@ -71,7 +71,6 @@ Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"
 [Tasks]
 Name: "autostart"; Description: "登录 Windows 后自动启动 TYPouch"; GroupDescription: "启动选项："
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
-Name: "inputhost"; Description: "允许飞鼠操作管理员窗口（仅需要此功能的从机勾选，安装时需 Windows 管理员授权）"; GroupDescription: "可选组件："; Flags: unchecked
 
 #if PackageVariant == "Full"
 Name: "offlinetranslation"; Description: "安装离线翻译（中英双向）"; GroupDescription: "离线组件："
@@ -117,6 +116,7 @@ const
   StartupName = 'TYPouch';
   LegacyStartupName = 'TYsearch';
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductId}_is1';
+  InputHostUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7819B5A2-AEB9-4BF0-A0C8-987B99069E78}_is1';
 var
   PreviousDirectory: String;
   StartupConfigured: Boolean;
@@ -248,12 +248,31 @@ begin
       RegDeleteValue(HKCU64, RunKey, Name);
 end;
 
-procedure InstallSelectedInputHost;
+function CanReuseInputHost: Boolean;
+var
+  Directory, Version: String;
+  Installed, Minimum: Int64;
+begin
+  { Keep existing host authorizations when the installed component is compatible. }
+  Directory := ExpandConstant('{commonpf64}\TYPouch Input Host');
+  Result := RegQueryStringValue(HKLM64, InputHostUninstallKey, 'DisplayVersion', Version) and
+    StrToVersion(Version, Installed) and StrToVersion('1.0.11', Minimum) and
+    (ComparePackedVersion(Installed, Minimum) >= 0) and
+    FileExists(AddBackslash(Directory) + 'TYPouch.InputHost.exe') and
+    FileExists(AddBackslash(Directory) + 'TYPouch.FlyingMouse.InputHost.exe') and
+    FileExists(AddBackslash(Directory) + 'TYPouch.FlyingMouse.InputHost.dll');
+end;
+
+procedure InstallInputHost;
 var
   ExitCode: Integer;
   Completed: Boolean;
 begin
-  if not WizardIsTaskSelected('inputhost') then Exit;
+  if CanReuseInputHost then
+  begin
+    Log('Compatible administrator input component already installed.');
+    Exit;
+  end;
   Completed := False;
   try
     ExtractTemporaryFile('InputHostSetup.exe');
@@ -263,23 +282,29 @@ begin
       SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode) then
       Completed := ExitCode = 0;
   except
-    Log('Could not start the optional administrator input component setup.');
+    Log('Could not start the administrator input component setup.');
   end;
   if Completed then
-    Log('Optional administrator input component installed.')
+    Log('Administrator input component installed.')
   else
+  begin
+    Log('Administrator input component was not installed.');
     SuppressibleMsgBox('管理员输入组件未安装。TYPouch 已安装，可正常使用普通窗口。' + #13#10 +
-      '如果需要控制管理员窗口，可重新运行本安装包并勾选该组件。', mbInformation, MB_OK, IDOK);
+      '如需控制管理员窗口，请重新运行本安装包，并确认 Windows 管理员授权。', mbInformation, MB_OK, IDOK);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and not IsOnlineUpdate then
+  if CurStep = ssPostInstall then
   begin
-    InstallSelectedInputHost;
-    RemoveOwnedStartup(LegacyStartupName, PreviousDirectory);
-    if not WizardIsTaskSelected('autostart') then
-      RemoveOwnedStartup(StartupName, PreviousDirectory);
+    InstallInputHost;
+    if not IsOnlineUpdate then
+    begin
+      RemoveOwnedStartup(LegacyStartupName, PreviousDirectory);
+      if not WizardIsTaskSelected('autostart') then
+        RemoveOwnedStartup(StartupName, PreviousDirectory);
+    end;
   end;
 end;
 

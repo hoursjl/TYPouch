@@ -16,9 +16,9 @@ Full包含离线翻译运行库及双向模型，Light省略该引擎并保留�
 
 `ChineseSimplified.isl` 原样取自 jrsoftware/issrc 的 `is-6_7_4` 标签下 `Files/Languages/Unofficial/ChineseSimplified.isl`，保留原作者信息；SHA-256：`7d544b9bb1d142cfa11f2e5d3cc8abe2e55f8e066c5124e3772675aa236e1278`。该翻译文件由上游标记为社区维护语言，编译时直接使用仓库内固定副本，不依赖编译器额外安装语言。
 
-## 可选管理员输入组件
+## 管理员输入组件
 
-Full 和 Light 安装器内嵌组件，默认不勾选。打包需安装 Visual Studio Build Tools 的 MSVC x64 工作负载，用于编译提权引导器。仅从机勾选并确认管理员权限后，子安装器将组件安装到 Program Files 下的固定目录。组件授权在从机完成配对后单独设置。组件在 Windows 已安装的应用中独立列出，可单独卸载；更新组件时需要重新授权。
+Full 和 Light 都会安装管理员输入组件。确认 Windows 管理员权限后，子安装器将组件安装到 Program Files 下的固定目录。升级时复用兼容的已安装组件和主机授权。打包需安装 Visual Studio Build Tools 的 MSVC x64 工作负载，用于编译提权引导器。从机完成配对后仍需授权指定主机。组件在 Windows 已安装的应用中独立列出，可单独卸载。覆盖安装组件后需重新授权。
 
 ## GitHub 在线发布
 

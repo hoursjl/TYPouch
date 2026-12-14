@@ -1,3 +1,4 @@
+using System.IO;
 using System.Security.Cryptography.X509Certificates;
 using TYPouch.FlyingMouse;
 
@@ -38,6 +39,7 @@ public sealed partial class FlyingMouseController
         if (input.AdministratorProof is not { } proof || proof.Epoch != _epoch || proof.Recipient != LocalId ||
             proof.Input != AdministratorInputEvent.FromControlInput(input))
         {
+            Log(FlyingMouseEvent.AdministratorProofRejected, reason: FlyingMouseReason.PermissionChanged);
             EndAdministratorRelay();
             return false;
         }
@@ -46,9 +48,21 @@ public sealed partial class FlyingMouseController
 
     private bool DeliverAdministratorProof(AdministratorInputProof proof, bool apply)
     {
-        if (_administratorRelay?.Deliver(proof, apply) == true) return true;
-        EndAdministratorRelay();
-        return false;
+        if (_administratorRelay is not { } relay) return false;
+        bool ready = relay.Ready;
+        try
+        {
+            relay.Deliver(proof, apply);
+            // Record the initial acknowledgement once, without logging proofs or input data.
+            if (!ready) Log(FlyingMouseEvent.AdministratorPipeReady);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException)
+        {
+            Log(FlyingMouseEvent.AdministratorPipeDeliveryFailed, error: error);
+            EndAdministratorRelay();
+            return false;
+        }
     }
 
     internal void StopAdministratorInput()

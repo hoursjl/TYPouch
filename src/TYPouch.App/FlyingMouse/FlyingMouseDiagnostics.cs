@@ -23,7 +23,8 @@ internal enum FlyingMouseEvent
     DragArmed, DragActivated, DragDestination, DragCopied, DragCancelled, DragFailed, DragRetry, DragVerified,
     ClipboardPasteQueued, ClipboardPasteCopied, ClipboardPasteFailed, ClipboardPasteDispatched,
     InputStateReconciled, ClipboardPasteSkipped, InputPermissionChanged,
-    ClipboardMarkerPublished, ClipboardMarkerReceived, ClipboardDemandSent, ClipboardDemandReceived, ClipboardDemandRejected, ClipboardPastePublished
+    ClipboardMarkerPublished, ClipboardMarkerReceived, ClipboardDemandSent, ClipboardDemandReceived, ClipboardDemandRejected, ClipboardPastePublished,
+    AdministratorPipeConnected, AdministratorPipeConnectFailed, AdministratorPipeReady, AdministratorProofRejected, AdministratorPipeDeliveryFailed
 }
 public enum FlyingMouseReason
 {
@@ -121,7 +122,8 @@ internal sealed class FlyingMouseDiagnostics : IDisposable
         FlyingMouseEvent.InputFailed or FlyingMouseEvent.InputReleaseFailed or FlyingMouseEvent.InputPermissionChanged or FlyingMouseEvent.NetworkFailed or FlyingMouseEvent.ClipboardFailed or FlyingMouseEvent.ClipboardPasteCopied or FlyingMouseEvent.ClipboardPasteFailed or
         FlyingMouseEvent.DragActivated or FlyingMouseEvent.DragCopied or FlyingMouseEvent.DragCancelled or FlyingMouseEvent.DragFailed or FlyingMouseEvent.DragRetry or FlyingMouseEvent.DragVerified or
         FlyingMouseEvent.ControlGranted or FlyingMouseEvent.SwitchCompleted or FlyingMouseEvent.GrantAcknowledged or FlyingMouseEvent.ReleaseAcknowledged or
-        FlyingMouseEvent.InputStateReconciled or FlyingMouseEvent.MemberResumed;
+        FlyingMouseEvent.InputStateReconciled or FlyingMouseEvent.MemberResumed or
+        FlyingMouseEvent.AdministratorPipeConnected or FlyingMouseEvent.AdministratorPipeReady or FlyingMouseEvent.AdministratorProofRejected;
     private static string ShortId(string value) => value.Length == 64 && value.All(Uri.IsHexDigit) ? value[..12] : "";
     private static string Failure(Exception? error) => error switch
     {

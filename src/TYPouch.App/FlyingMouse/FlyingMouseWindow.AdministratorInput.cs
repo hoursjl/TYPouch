@@ -25,7 +25,7 @@ public sealed partial class FlyingMouseWindow
         {
             bool installed = File.Exists(FlyingMouseAdministratorRelay.InstalledPath);
             string? granted = FlyingMouseAdministratorRelay.AuthorizedHost(_controller.LocalId);
-            status.Text = !installed ? "输入组件未安装。请在从机运行 TYPouch 安装包，勾选「允许飞鼠操作管理员窗口」。" :
+            status.Text = !installed ? "输入组件未安装。请在从机重新运行 TYPouch 安装包，并确认 Windows 管理员授权。" :
                 granted is null ? "未授权 · 普通窗口照常使用" :
                 granted == _controller.Layout?.Host ? "已授权当前主机 · 下次切入时生效" : "已授权其他主机";
             authorize.IsEnabled = installed && !_controller.Preferences.Host && _controller.Layout is not null && granted != _controller.Layout.Host;
