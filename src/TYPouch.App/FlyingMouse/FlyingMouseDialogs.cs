@@ -82,7 +82,7 @@ internal static class FlyingMouseDialogs
         panel.Children.Add(new TextBlock { Text = prompt.Reconnect ? "允许本次飞鼠连接？" : "核对两端验证码", FontSize = 21, FontWeight = FontWeights.SemiBold });
         panel.Children.Add(new TextBlock { Text = prompt.Name + "\n设备身份 " + prompt.Fingerprint[..16], Margin = new(0, 16, 0, 10), TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(new TextBlock { Text = prompt.Code[..4] + " " + prompt.Code[4..], FontSize = 32, Foreground = Brushes.Teal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new(0, 10, 0, 15) });
-        panel.Children.Add(new TextBlock { Text = prompt.Host ? "在另一台电脑核对相同验证码；两端均明确允许后才建立配对。" : "允许这台主机在本机启用飞鼠时共享键鼠；可以随时关闭飞鼠或撤销配对。请先在两端核对验证码。", TextWrapping = TextWrapping.Wrap, LineHeight = 22 });
+        panel.Children.Add(new TextBlock { Text = prompt.Host ? "在另一台电脑核对相同验证码；两端均明确允许后才建立配对。" : "允许这台主机在本机启用飞鼠时共享键鼠。配对后，管理员窗口支持会随配对启用。首次配置时按 Windows 提示确认。", TextWrapping = TextWrapping.Wrap, LineHeight = 22 });
         panel.Children.Add(new TextBlock { Text = "启用并配对后，也会按双方设置双向同步新复制的内容和文件。可在设置中分别关闭内容或文件共享；关闭飞鼠立即停止传输。", TextWrapping = TextWrapping.Wrap, Margin = new(0, 10, 0, 0) });
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 20, 0, 0) }; panel.Children.Add(actions);
         bool allowed = false;

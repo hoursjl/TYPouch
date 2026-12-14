@@ -1,4 +1,7 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using TYPouch.FlyingMouse;
 
@@ -14,7 +17,53 @@ internal sealed class AdministratorInputSender(Guid challenge, Guid epoch)
 public sealed partial class FlyingMouseController
 {
     private FlyingMouseAdministratorRelay? _administratorRelay;
+    private string? _administratorEnrollmentRequestedFor;
+    private bool _administratorEnrollmentInProgress;
     internal bool AdministratorInputReady => _administratorRelay?.Ready == true;
+
+    private async Task EnrollAdministratorInputForPairAsync(string host)
+    {
+        if (Preferences.Host || !Enabled || !LayoutReady || Layout?.Host != host ||
+            _administratorEnrollmentInProgress || _administratorEnrollmentRequestedFor == host ||
+            !File.Exists(FlyingMouseAdministratorRelay.InstalledPath) ||
+            FlyingMouseAdministratorRelay.AuthorizedHost(LocalId) == host) return;
+
+        var peer = Trusted.SingleOrDefault(candidate => candidate.Fingerprint == host);
+        if (peer is null || string.IsNullOrEmpty(LocalId)) return;
+        _administratorEnrollmentRequestedFor = host;
+        _administratorEnrollmentInProgress = true;
+        try
+        {
+            using var certificate = new X509Certificate2(Convert.FromBase64String(peer.Certificate));
+            using var key = certificate.GetECDsaPublicKey();
+            if (key is null || FlyingMouseIdentity.FingerprintOf(certificate) != host)
+                throw new CryptographicException("The paired host key does not match its identity.");
+
+            // The protected component asks for Windows consent and binds the exact paired host key.
+            var start = new ProcessStartInfo(FlyingMouseAdministratorRelay.InstalledPath) { UseShellExecute = true, Verb = "runas" };
+            start.ArgumentList.Add("--enroll");
+            start.ArgumentList.Add(FlyingMouseAdministratorRelay.CurrentUserSid);
+            start.ArgumentList.Add(host);
+            start.ArgumentList.Add(Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()));
+            start.ArgumentList.Add(LocalId);
+            using var process = await Task.Run(() => Process.Start(start));
+            if (process is null) throw new InvalidOperationException("The administrator input component did not start.");
+            await process.WaitForExitAsync();
+            if (process.ExitCode == 0 && FlyingMouseAdministratorRelay.AuthorizedHost(LocalId) == host)
+                Log(FlyingMouseEvent.AdministratorEnrollmentCompleted, host);
+            else
+                Log(FlyingMouseEvent.AdministratorEnrollmentFailed, host,
+                    process.ExitCode == 3 ? FlyingMouseReason.Cancelled : FlyingMouseReason.PermissionChanged);
+        }
+        catch (Exception error) when (error is Win32Exception or CryptographicException or FormatException or InvalidOperationException)
+        {
+            Log(FlyingMouseEvent.AdministratorEnrollmentFailed, host, FlyingMouseReason.PermissionChanged, error);
+        }
+        finally
+        {
+            _administratorEnrollmentInProgress = false;
+        }
+    }
 
     private AdministratorInputProof? CreateAdministratorPulse(FlyingMousePeer peer, bool initial)
     {
@@ -63,11 +112,6 @@ public sealed partial class FlyingMouseController
             EndAdministratorRelay();
             return false;
         }
-    }
-
-    internal void StopAdministratorInput()
-    {
-        lock (InputGate) EndAdministratorRelay();
     }
 
     private void EndAdministratorRelay()

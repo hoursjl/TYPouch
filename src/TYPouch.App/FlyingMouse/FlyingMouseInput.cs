@@ -38,6 +38,7 @@ public sealed class FlyingMouseInput : IDisposable
     private volatile int _capturedButton = 3;
     private int _logicalX, _logicalY;
     private readonly EdgeSwitchTracker _localEdge = new(), _remoteEdge = new();
+    private long _nextRemoteEdgeLog;
     private volatile bool _rawMotion;
     private volatile bool _mustLeaveEdgeAfterRecovery;
     private readonly Dictionary<IntPtr, (int X, int Y)> _absoluteDevices = [];
@@ -242,12 +243,19 @@ public sealed class FlyingMouseInput : IDisposable
         {
             if (_disposed) return;
             var route = _route;
-            if (route.Sharing && !route.Remote && !route.Receiving && !route.Switching && !_captureLeft)
+            if (route.Receiving)
+            {
+                // A focus change can hide a local button release from the receiver's hook.
+                if (!_native.Neutral && _native.RefreshPhysicalState() > 0)
+                    _controller.Log(FlyingMouseEvent.InputStateReconciled, reason: FlyingMouseReason.LocalInput);
+                return;
+            }
+            if (route.Sharing && !route.Remote && !route.Switching && !_captureLeft)
             {
                 ReconcileLocalCtrl();
                 return;
             }
-            if (!_controller.InputRecoveryPending || route.Sharing || route.Receiving) return;
+            if (!_controller.InputRecoveryPending || route.Sharing) return;
             int reconciled = _native.RefreshPhysicalState();
             if (reconciled < 0) return;
             lock (_keyGate)
@@ -699,10 +707,23 @@ public sealed class FlyingMouseInput : IDisposable
             }
             else if (!relayed) return;
             Interlocked.Increment(ref _injected);
-            var direction = _remoteEdge.Observe(before, input.X, input.Y, _route.Generation, Environment.TickCount64,
-                input.Kind == InputKind.Move && _controller.HostAutomaticEdgeSwitch, EdgeNeutral(), _controller.HostEdgeSwitchThreshold);
+            long now = Environment.TickCount64;
+            bool edgeEnabled = _controller.HostAutomaticEdgeSwitch;
+            bool neutral = EdgeNeutral();
+            var direction = _remoteEdge.Observe(before, input.X, input.Y, _route.Generation, now,
+                input.Kind == InputKind.Move && edgeEnabled, neutral, _controller.HostEdgeSwitchThreshold);
             if (direction != GestureDirection.None)
                 _ = _controller.ReportRemoteEdgeAsync(input, direction, _native.PointerHeight());
+            else if ((!edgeEnabled || !neutral) && before is not null && now >= _nextRemoteEdgeLog &&
+                (input.X < 0 && before.X <= before.Left || input.X > 0 && before.X >= before.Right - 1))
+            {
+                _nextRemoteEdgeLog = now + 1500;
+                _controller.Diagnostics?.Write(FlyingMouseEvent.RemoteEdgeBlocked, new()
+                {
+                    Generation = _route.Generation,
+                    Flags = (input.X > 0 ? 1 : 0) | (higher ? 2 : 0)
+                }, edgeEnabled ? FlyingMouseReason.LocalInput : FlyingMouseReason.Settings);
+            }
         }
         catch (FlyingMouseNativeFailure e) when (IsForegroundPermissionFailure(e))
         {

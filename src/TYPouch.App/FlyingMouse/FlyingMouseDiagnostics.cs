@@ -24,7 +24,8 @@ internal enum FlyingMouseEvent
     ClipboardPasteQueued, ClipboardPasteCopied, ClipboardPasteFailed, ClipboardPasteDispatched,
     InputStateReconciled, ClipboardPasteSkipped, InputPermissionChanged,
     ClipboardMarkerPublished, ClipboardMarkerReceived, ClipboardDemandSent, ClipboardDemandReceived, ClipboardDemandRejected, ClipboardPastePublished,
-    AdministratorPipeConnected, AdministratorPipeConnectFailed, AdministratorPipeReady, AdministratorProofRejected, AdministratorPipeDeliveryFailed
+    AdministratorPipeConnected, AdministratorPipeConnectFailed, AdministratorPipeReady, AdministratorProofRejected, AdministratorPipeDeliveryFailed,
+    AdministratorEnrollmentCompleted, AdministratorEnrollmentFailed, HostEdgeSettingsReceived, RemoteEdgeBlocked, EdgeReleaseDeferred
 }
 public enum FlyingMouseReason
 {
@@ -123,7 +124,9 @@ internal sealed class FlyingMouseDiagnostics : IDisposable
         FlyingMouseEvent.DragActivated or FlyingMouseEvent.DragCopied or FlyingMouseEvent.DragCancelled or FlyingMouseEvent.DragFailed or FlyingMouseEvent.DragRetry or FlyingMouseEvent.DragVerified or
         FlyingMouseEvent.ControlGranted or FlyingMouseEvent.SwitchCompleted or FlyingMouseEvent.GrantAcknowledged or FlyingMouseEvent.ReleaseAcknowledged or
         FlyingMouseEvent.InputStateReconciled or FlyingMouseEvent.MemberResumed or
-        FlyingMouseEvent.AdministratorPipeConnected or FlyingMouseEvent.AdministratorPipeReady or FlyingMouseEvent.AdministratorProofRejected;
+        FlyingMouseEvent.AdministratorPipeConnected or FlyingMouseEvent.AdministratorPipeReady or FlyingMouseEvent.AdministratorProofRejected or
+        FlyingMouseEvent.AdministratorEnrollmentCompleted or FlyingMouseEvent.AdministratorEnrollmentFailed or FlyingMouseEvent.EdgeSwitchRequested or
+        FlyingMouseEvent.HostEdgeSettingsReceived or FlyingMouseEvent.RemoteEdgeBlocked or FlyingMouseEvent.EdgeReleaseDeferred;
     private static string ShortId(string value) => value.Length == 64 && value.All(Uri.IsHexDigit) ? value[..12] : "";
     private static string Failure(Exception? error) => error switch
     {

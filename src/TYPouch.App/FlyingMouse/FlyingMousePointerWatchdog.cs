@@ -33,7 +33,8 @@ internal sealed class FlyingMousePointerWatchdog
     internal bool IsOverdue(long now)
     {
         long latest = Volatile.Read(ref _latestMovement);
-        if (_permissionRestricted || latest == 0 || now - latest >= IdleGapMilliseconds)
+        // Permission changes restart the grace period. Sustained blocked motion must still recover locally.
+        if (latest == 0 || now - latest >= IdleGapMilliseconds)
         {
             _unconfirmedSince = 0;
             return false;

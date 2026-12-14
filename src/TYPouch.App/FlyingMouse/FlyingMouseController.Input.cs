@@ -169,15 +169,19 @@ public sealed partial class FlyingMouseController
                     }
                     else route.Lease.Heartbeat(now);
                 }
+                if (!Preferences.Host && Layout?.Host == peer.Channel.PeerFingerprint &&
+                    frame.Body.TryGetProperty("AutomaticEdgeSwitch", out var automatic) &&
+                    automatic.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    int threshold = _hostEdgeSwitchThreshold;
+                    if (frame.Body.TryGetProperty("EdgeSwitchThreshold", out var limit) &&
+                        limit.ValueKind == JsonValueKind.Number && limit.TryGetInt32(out int advertised))
+                        threshold = advertised;
+                    ApplyHostEdgeSettings(automatic.GetBoolean(), threshold, peer.Channel.PeerFingerprint);
+                }
             }
             if (frame.Body.TryGetProperty("Height", out var position) && position.TryGetDouble(out var height) && double.IsFinite(height))
                 Volatile.Write(ref peer.Height, Math.Clamp(height, 0, 1));
-            if (!Preferences.Host && Layout?.Host == peer.Channel.PeerFingerprint)
-            {
-                _hostAutomaticEdgeSwitch = frame.Body.TryGetProperty("AutomaticEdgeSwitch", out var automatic) && automatic.ValueKind == JsonValueKind.True;
-                _hostEdgeSwitchThreshold = frame.Body.TryGetProperty("EdgeSwitchThreshold", out var threshold) && threshold.TryGetInt32(out int value)
-                    ? Math.Clamp(value, 10, 300) : 40;
-            }
             return true;
         }
         if (frame.Kind != "input") return false;
@@ -214,6 +218,20 @@ public sealed partial class FlyingMouseController
         Interlocked.Exchange(ref peer.Seen, Environment.TickCount64);
         return true;
     }
+    private void ApplyHostEdgeSettings(bool enabled, int threshold, string host, bool fromGrant = false)
+    {
+        threshold = Math.Clamp(threshold, 10, 300);
+        if (!fromGrant && enabled == _hostAutomaticEdgeSwitch && threshold == _hostEdgeSwitchThreshold) return;
+        _hostEdgeSwitchThreshold = threshold;
+        _hostAutomaticEdgeSwitch = enabled;
+        Diagnostics?.Write(FlyingMouseEvent.HostEdgeSettingsReceived, new()
+        {
+            Generation = RouteGeneration, Peer = host, Flags = (enabled ? 1 : 0) | (fromGrant ? 2 : 0),
+            Count = threshold
+        });
+        if (!fromGrant) _ui.BeginInvoke(() => { if (!_disposed) Changed?.Invoke(); });
+    }
+
     internal async Task ReportRemoteEdgeAsync(ControlInput input, GestureDirection direction, double height)
     {
         ReceiveRoute? route;
@@ -221,6 +239,7 @@ public sealed partial class FlyingMouseController
         if (route is null || !_hostAutomaticEdgeSwitch || !route.Lease.IsLive(Environment.TickCount64) || input.Epoch != _epoch) return;
         try
         {
+            Log(FlyingMouseEvent.EdgeSwitchRequested, route.Peer.Channel.PeerFingerprint);
             await route.Peer.Channel.SendAsync("edge-switch", new EdgeSwitchRequest(input.Epoch, input.LayoutDigest,
                 LocalId, direction, height), _networkStop?.Token ?? CancellationToken.None).ConfigureAwait(false);
         }

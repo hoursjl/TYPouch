@@ -18,7 +18,7 @@ Full包含离线翻译运行库及双向模型，Light省略该引擎并保留�
 
 ## 管理员输入组件
 
-Full 和 Light 都会安装管理员输入组件。确认 Windows 管理员权限后，子安装器将组件安装到 Program Files 下的固定目录。升级时复用兼容的已安装组件和主机授权。打包需安装 Visual Studio Build Tools 的 MSVC x64 工作负载，用于编译提权引导器。从机完成配对后仍需授权指定主机。组件在 Windows 已安装的应用中独立列出，可单独卸载。覆盖安装组件后需重新授权。
+Full 和 Light 都会安装管理员输入组件。确认 Windows 管理员权限后，子安装器将组件安装到 Program Files 下的固定目录。升级时复用兼容的已安装组件和主机授权。打包需安装 Visual Studio Build Tools 的 MSVC x64 工作负载，用于编译提权引导器。从机完成配对并同步布局后会自动为指定主机申请 Windows 授权。组件在 Windows 已安装的应用中独立列出，可单独卸载。
 
 ## GitHub 在线发布
 

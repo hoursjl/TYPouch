@@ -238,7 +238,6 @@ public sealed partial class FlyingMouseWindow : Window
         panel.Children.Add(Hint("连接就绪后，组内电脑自动同步新复制内容。内容最多 64 MiB，单次最多 4096 个文件和目录；文件传完后再粘贴。剪切按复制处理，不删除原文件；不传快捷方式、链接或网络路径。各台电脑请使用相同版本。"));
         panel.Children.Add(Hint("开启边沿自动切换后，可按住左键跨机拖文件。松开后开始复制，Esc 可取消尚未交付的拖放。"));
         panel.Children.Add(BuildCacheSettings());
-        panel.Children.Add(BuildAdministratorInputSettings());
         _keyboard.Checked += SaveChecks; _keyboard.Unchecked += SaveChecks; _confirm.Checked += SaveChecks; _confirm.Unchecked += SaveChecks;
 #if FLYING_MOUSE_GESTURES
         _gestures.Checked += SaveChecks; _gestures.Unchecked += SaveChecks;

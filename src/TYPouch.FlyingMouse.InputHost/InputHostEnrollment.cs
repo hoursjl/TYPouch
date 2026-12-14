@@ -54,7 +54,7 @@ internal static class InputHostEnrollment
                 return 2;
             byte[] key = Convert.FromBase64String(encodedKey);
             using var validation = new AdministratorInputLease(key, host, receiver, Environment.TickCount64);
-            if (MessageBox.Show($"允许以下已配对主机操作本机的管理员窗口？\n\n主机指纹\n{host}\n\n本机指纹\n{receiver}\n\n请核对主机指纹。授权后可在飞鼠设置中撤销。",
+            if (MessageBox.Show($"允许以下已配对主机操作本机的管理员窗口？\n\n主机指纹\n{host}\n\n本机指纹\n{receiver}\n\n请核对主机指纹。可通过撤销飞鼠配对停止该主机的控制。",
                 DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return 3;
             Registry.LocalMachine.DeleteSubKeyTree(registryPath, false);
             RemoveTask(folder, taskName);

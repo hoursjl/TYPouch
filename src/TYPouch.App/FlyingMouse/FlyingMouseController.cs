@@ -602,7 +602,10 @@ public sealed partial class FlyingMouseController : IDisposable
                     _store.SaveState();
                     await peer.Channel.SendAsync(frame.Kind == "layout-commit" ? "layout-committed" : "layout-ready", new LayoutAck(incoming.Version, incoming.Digest), token);
                 }
-                Status = _store.State.LayoutEffective ? "布局已同步 · 等待主机切换" : "布局待同步"; Notify(); return;
+                Status = _store.State.LayoutEffective ? "布局已同步 · 等待主机切换" : "布局待同步";
+                Notify();
+                if (LayoutReady) _ = EnrollAdministratorInputForPairAsync(id);
+                return;
             case "layout-prepared": case "layout-committed": case "layout-ready":
                 if (!Preferences.Host) throw new AuthenticationException("成员不接受布局确认。");
                 var ack = frame.Body.Deserialize<LayoutAck>() ?? throw new InvalidDataException();
@@ -644,8 +647,7 @@ public sealed partial class FlyingMouseController : IDisposable
                 if (_administratorRelay is not null)
                     Log(FlyingMouseEvent.AdministratorPipeConnected, id);
                 administratorChallenge = _administratorRelay?.Challenge;
-                _hostAutomaticEdgeSwitch = grant.AutomaticEdgeSwitch;
-                _hostEdgeSwitchThreshold = Math.Clamp(grant.EdgeSwitchThreshold, 10, 300);
+                ApplyHostEdgeSettings(grant.AutomaticEdgeSwitch, grant.EdgeSwitchThreshold, id, fromGrant: true);
                 _lease = new(id, LocalId, Layout.GroupId, Layout.Version, Layout.Digest, grant.Epoch, Environment.TickCount64, grant.Keyboard);
                 // Permission renewal keeps the current pointer position.
                 if (grant.Direction != GestureDirection.None) EnterTarget?.Invoke(Math.Clamp(grant.Height, 0, 1), grant.Direction);
@@ -688,6 +690,7 @@ public sealed partial class FlyingMouseController : IDisposable
                 if (automaticRelease && InputEdgeNeutral?.Invoke() != true && !(DragSourceArmed && InputDragNeutral?.Invoke() == true))
                 {
                     // The sender retired its old generation; clear downs whose queued ups were retired too.
+                    Log(FlyingMouseEvent.EdgeReleaseDeferred, id, FlyingMouseReason.LocalInput);
                     ReleaseInput?.Invoke();
                     await peer.Channel.SendAsync("release-ack", new { Epoch = frame.Body.GetProperty("Epoch").GetGuid(), Accepted = false }, token); return;
                 }
@@ -873,6 +876,7 @@ public sealed partial class FlyingMouseController : IDisposable
     private void ForgetPeer(string id, bool active)
     {
         OnlineDiagnostics.Forget(id);
+        if (_administratorEnrollmentRequestedFor == id) _administratorEnrollmentRequestedFor = null;
         _store.State.Peers.RemoveAll(t => t.Fingerprint == id);
         if (active) { _store.State.LayoutEffective = false; _store.State.Pending = null; _publication = null; }
         if (Preferences.Host) EnsureHostGroups(); else _store.State.Layout = null;
