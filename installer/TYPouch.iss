@@ -117,6 +117,7 @@ const
   LegacyStartupName = 'TYsearch';
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductId}_is1';
   InputHostUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7819B5A2-AEB9-4BF0-A0C8-987B99069E78}_is1';
+  MinimumInputHostVersion = '1.0.13';
 var
   PreviousDirectory: String;
   StartupConfigured: Boolean;
@@ -256,7 +257,7 @@ begin
   { Keep existing host authorizations when the installed component is compatible. }
   Directory := ExpandConstant('{commonpf64}\TYPouch Input Host');
   Result := RegQueryStringValue(HKLM64, InputHostUninstallKey, 'DisplayVersion', Version) and
-    StrToVersion(Version, Installed) and StrToVersion('1.0.11', Minimum) and
+    StrToVersion(Version, Installed) and StrToVersion(MinimumInputHostVersion, Minimum) and
     (ComparePackedVersion(Installed, Minimum) >= 0) and
     FileExists(AddBackslash(Directory) + 'TYPouch.InputHost.exe') and
     FileExists(AddBackslash(Directory) + 'TYPouch.FlyingMouse.InputHost.exe') and

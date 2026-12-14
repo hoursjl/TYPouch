@@ -8,6 +8,9 @@ namespace TYPouch.FlyingMouse.InputHost;
 
 internal static class AdministratorInputPipe
 {
+    // Opening the pipe also requires FILE_READ_ATTRIBUTES. Keep instance creation out of this grant.
+    private const string LogonPipeAccess = "0x00100083";
+
     internal static SecurityIdentifier? GetLogonSid(SafeAccessTokenHandle token)
     {
         const int tokenLogonSid = 28;
@@ -27,8 +30,8 @@ internal static class AdministratorInputPipe
 
     internal static NamedPipeServerStream Create(SecurityIdentifier user, SecurityIdentifier logon, int session)
     {
-        // Give this logon only data rights. The medium label admits the unelevated relay.
-        string descriptor = $"O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100003;;;{logon.Value})S:(ML;;NW;;;ME)";
+        // The medium label admits the unelevated relay from this logon.
+        string descriptor = $"O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{LogonPipeAccess};;;{logon.Value})S:(ML;;NW;;;ME)";
         if (!ConvertStringSecurityDescriptorToSecurityDescriptor(descriptor, 1, out var nativeDescriptor, IntPtr.Zero))
             throw new Win32Exception();
         try
