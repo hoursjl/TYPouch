@@ -14,24 +14,27 @@ namespace TYPouch.App.FlyingMouse;
 internal enum FlyingMouseEvent
 {
     Started, Stopped, Preferences, PairRequested, PairAccepted, PairFailed, Connected, Disconnected,
-    LayoutPublished, LayoutReceived, LayoutAcknowledged, SharingStarted, Suspended, MemberResumed, Revoked,
+    LayoutPublished, LayoutReceived, LayoutAcknowledged, LayoutResyncSent, SharingStarted, Suspended, MemberResumed, Revoked,
     SwitchRequested, SwitchBlocked, SwitchCompleted, SwitchFailed, GrantAcknowledged, ReleaseAcknowledged,
     HeartbeatTimeout, NetworkFailed, InputStarted, InputStopped, InputFailed, InputReleaseFailed, InputSummary, DisplayTopology,
-    ControlGranted, FirstInputReceived, EdgeSwitchRequested,
+    ControlGranted, FirstInputReceived, EdgeSwitchRequested, EdgeSwitchRejected,
     ClipboardState, ClipboardOffered, ClipboardRequested, ClipboardSending, ClipboardSent,
     ClipboardReceiving, ClipboardVerified, ClipboardApplied, ClipboardBusy, ClipboardCancelled, ClipboardFailed,
     DragArmed, DragActivated, DragDestination, DragCopied, DragCancelled, DragFailed, DragRetry, DragVerified,
     ClipboardPasteQueued, ClipboardPasteCopied, ClipboardPasteFailed, ClipboardPasteDispatched,
-    InputStateReconciled, ClipboardPasteSkipped, InputPermissionChanged,
+    InputStateReconciled, InputCaptureRestarted, InputCaptureDrift, ClipboardPasteSkipped, InputPermissionChanged,
     ClipboardMarkerPublished, ClipboardMarkerReceived, ClipboardDemandSent, ClipboardDemandReceived, ClipboardDemandRejected, ClipboardPastePublished,
     AdministratorPipeConnected, AdministratorPipeConnectFailed, AdministratorPipeReady, AdministratorProofRejected, AdministratorPipeDeliveryFailed,
-    AdministratorEnrollmentCompleted, AdministratorEnrollmentFailed, HostEdgeSettingsReceived, RemoteEdgeBlocked, EdgeReleaseDeferred
+    AdministratorEnrollmentCompleted, AdministratorEnrollmentFailed, HostEdgeSettingsReceived, RemoteEdgeBlocked, EdgeReleaseDeferred,
+    InputConfinementRestored, InputInjectedMouseBlocked, InputButtonAuthorized, InputButtonReceived,
+    InputRawMouseButtons, InputHookMouseButton, InputMouseCaptureSummary, InputMouseHookRefreshed, AdministratorEnrollmentRequested
 }
 public enum FlyingMouseReason
 {
     None, User, NotReady, Boundary, Cancelled, Timeout, HookUnavailable, HookStopped, QueueFull,
     QueueTimeout, LocalInput, Recovery, DesktopChanged, SessionChanged, PowerChanged, DisplayChanged,
-    RouteFailed, Stale, Busy, PermissionChanged, Network, LayoutChanged, Peer, Settings, Screenshot, ReleaseFailed, PointerUnconfirmed
+    RouteFailed, Stale, Busy, PermissionChanged, Network, LayoutChanged, Peer, Settings, Screenshot, ReleaseFailed, PointerUnconfirmed,
+    PointerEscaped, PointerConfinementFailed, MouseButtonUncaptured
 }
 
 // Only typed metadata enters the bounded queue; hooks never perform file I/O.
@@ -48,12 +51,13 @@ internal sealed class FlyingMouseDiagnostics : IDisposable
     private readonly string _directory;
     private readonly int _customLimit, _customRetained;
     private Settings _settings;
+    private volatile bool _onlineDebugMode;
     private readonly Guid _run = Guid.NewGuid();
     private readonly long _started = Stopwatch.GetTimestamp();
     private long _sequence, _failures, _dropped;
     private static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() } };
     private static readonly string Version = typeof(FlyingMouseDiagnostics).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
-    internal FlyingMouseLogProfile Profile => Volatile.Read(ref _settings).Profile;
+    internal FlyingMouseLogProfile Profile => _onlineDebugMode ? FlyingMouseLogProfile.Test : Volatile.Read(ref _settings).Profile;
     internal string DirectoryPath => _directory;
     internal long Failures => Interlocked.Read(ref _failures);
     internal long Dropped => Interlocked.Read(ref _dropped);
@@ -77,6 +81,7 @@ internal sealed class FlyingMouseDiagnostics : IDisposable
         await _queue.Writer.WriteAsync(new TrimRequest(completion));
         await completion.Task;
     }
+    internal void SetOnlineDebugMode(bool enabled) => _onlineDebugMode = enabled;
     internal bool Write(FlyingMouseEvent kind, FlyingMouseDiagnosticContext? context = null, FlyingMouseReason reason = FlyingMouseReason.None, Exception? error = null)
     {
         if (!Enum.IsDefined(kind) || !Enum.IsDefined(reason)) return false;
@@ -122,10 +127,13 @@ internal sealed class FlyingMouseDiagnostics : IDisposable
         FlyingMouseEvent.Suspended or FlyingMouseEvent.Revoked or FlyingMouseEvent.SwitchFailed or FlyingMouseEvent.HeartbeatTimeout or
         FlyingMouseEvent.InputFailed or FlyingMouseEvent.InputReleaseFailed or FlyingMouseEvent.InputPermissionChanged or FlyingMouseEvent.NetworkFailed or FlyingMouseEvent.ClipboardFailed or FlyingMouseEvent.ClipboardPasteCopied or FlyingMouseEvent.ClipboardPasteFailed or
         FlyingMouseEvent.DragActivated or FlyingMouseEvent.DragCopied or FlyingMouseEvent.DragCancelled or FlyingMouseEvent.DragFailed or FlyingMouseEvent.DragRetry or FlyingMouseEvent.DragVerified or
-        FlyingMouseEvent.ControlGranted or FlyingMouseEvent.SwitchCompleted or FlyingMouseEvent.GrantAcknowledged or FlyingMouseEvent.ReleaseAcknowledged or
-        FlyingMouseEvent.InputStateReconciled or FlyingMouseEvent.MemberResumed or
-        FlyingMouseEvent.AdministratorPipeConnected or FlyingMouseEvent.AdministratorPipeReady or FlyingMouseEvent.AdministratorProofRejected or
-        FlyingMouseEvent.AdministratorEnrollmentCompleted or FlyingMouseEvent.AdministratorEnrollmentFailed or FlyingMouseEvent.EdgeSwitchRequested or
+        FlyingMouseEvent.ControlGranted or FlyingMouseEvent.SwitchCompleted or FlyingMouseEvent.GrantAcknowledged or FlyingMouseEvent.ReleaseAcknowledged or FlyingMouseEvent.LayoutResyncSent or
+        FlyingMouseEvent.InputStateReconciled or FlyingMouseEvent.InputCaptureRestarted or FlyingMouseEvent.InputCaptureDrift or
+        FlyingMouseEvent.InputConfinementRestored or FlyingMouseEvent.InputInjectedMouseBlocked or FlyingMouseEvent.InputMouseHookRefreshed or FlyingMouseEvent.MemberResumed or
+        FlyingMouseEvent.AdministratorPipeConnected or FlyingMouseEvent.AdministratorPipeConnectFailed or FlyingMouseEvent.AdministratorPipeReady or
+        FlyingMouseEvent.AdministratorProofRejected or FlyingMouseEvent.AdministratorPipeDeliveryFailed or
+        FlyingMouseEvent.AdministratorEnrollmentRequested or FlyingMouseEvent.AdministratorEnrollmentCompleted or FlyingMouseEvent.AdministratorEnrollmentFailed or
+        FlyingMouseEvent.EdgeSwitchRequested or FlyingMouseEvent.EdgeSwitchRejected or
         FlyingMouseEvent.HostEdgeSettingsReceived or FlyingMouseEvent.RemoteEdgeBlocked or FlyingMouseEvent.EdgeReleaseDeferred;
     private static string ShortId(string value) => value.Length == 64 && value.All(Uri.IsHexDigit) ? value[..12] : "";
     private static string Failure(Exception? error) => error switch
@@ -144,6 +152,7 @@ internal sealed class FlyingMouseDiagnostics : IDisposable
             {
                 var settings = Volatile.Read(ref _settings);
                 int limit = settings.Limit, retained = settings.Retained;
+                var profile = _onlineDebugMode ? FlyingMouseLogProfile.Test : settings.Profile;
                 System.IO.Directory.CreateDirectory(_directory);
                 string path = Path.Combine(_directory, "flying-mouse.log");
                 // Shrink old detailed logs on the background writer without blocking input hooks.
@@ -156,8 +165,8 @@ internal sealed class FlyingMouseDiagnostics : IDisposable
                         (archive && index >= retained || new FileInfo(old).Length > limit)) File.Delete(old);
                 }
                 if (item is not Entry entry) continue;
-                if (settings.Profile == FlyingMouseLogProfile.Release && !entry.HasError && !Essential(entry.Kind)) continue;
-                byte[] line = Serialize(entry, settings.Profile);
+                if (profile == FlyingMouseLogProfile.Release && !entry.HasError && !Essential(entry.Kind)) continue;
+                byte[] line = Serialize(entry, profile);
                 if (line.Length + 1 > limit) { Interlocked.Increment(ref _dropped); continue; }
                 if (File.Exists(path) && new FileInfo(path).Length + line.Length + 1 > limit)
                 {

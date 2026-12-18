@@ -22,11 +22,13 @@ Full 和 Light 都会安装管理员输入组件。确认 Windows 管理员权�
 
 ## GitHub 在线发布
 
-在正式版 Full/Light 构建命令上加 `-OnlineRelease`。结果目录包含两个安装包、校验文件，以及 `TYPouch-<版本>-online` 下的应用清单和组件资产。
+遇到大的功能更新或 UI 调整时，同步更新 `USER_GUIDE.md` 和分发用 PDF。打包前核对手册适用版本、菜单路径、按钮名称和操作步骤。验收后的最新正式 Light 安装包、SHA-256 和最新 PDF 放在项目根目录的 `dist`。
+
+正式版使用 `-Variant Light -Format Installer -OnlineRelease`。结果包含 Light 安装包、SHA-256 和 `TYPouch-<版本>-online/app` 下的应用更新清单。需要生成组件资产时，追加 `-ComponentVersion <组件版本> -ModelDirectory <模型目录>`。组件 ZIP 和清单位于 `TYPouch-<版本>-online/components`。
 
 1. 将源码提交到 [TYPouch](https://github.com/hoursjl/TYPouch)。所有客户下载走公开的 [TYPouch-Release](https://github.com/hoursjl/TYPouch-Release/releases)，客户端无需 GitHub 账号。
-2. 在发布仓库创建草稿 Release，标签为 `v<版本>`，上传 Full、Light 安装包、两份 SHA-256 和 `app/typouch-update-win-x64.json`。全部上传后发布并设为 Latest Release。在线升级使用该发行版的 Light 安装包，覆盖现有安装。旧版需要先手动安装 1.0.11 或更新版本，才有在线更新入口。
+2. 在发布仓库创建草稿 Release，标签为 `v<版本>`，上传 Light 安装包、SHA-256 和 `app/typouch-update-win-x64.json`。全部上传后发布并设为 Latest Release。在线升级使用 Light 安装包覆盖现有安装。旧版需要先手动安装 1.0.11 或更新版本，才有在线更新入口。
 3. 在同一发布仓库创建单独的预发行 Release，固定标签为 `components`。首次发布上传 `components` 子目录的三个 ZIP 和 `typouch-components-win-x64.json`。后续更新先上传名称含新版本的 ZIP，再替换组件清单。保留仍被旧清单引用的 ZIP。组件预发行保持为预发行，正式版 Latest 指向应用。
-4. 组件独立更新时可在不同输出目录构建并使用 `-ComponentVersion <版本>`。清单中可保留未变化的组件条目。两个翻译包须引用相同的共用运行库。共用运行库更新时一起上传两个方向的 ZIP，并确保它兼容用户现有的两个模型。已发布的同名 ZIP 或同版本安装包应保留原始内容。
+4. 组件独立更新时上传发生变化的 ZIP，再更新其清单条目，沿用未变化组件的条目。两个翻译包须引用相同的共用运行库。共用运行库更新时共同上传两个方向的 ZIP，并确保两个模型都兼容。已发布的同名 ZIP 或同版本安装包应保留原始内容。
 
 应用和组件读取固定仓库内的清单，按清单核验下载大小和 SHA-256。组件导入时继续检查包内文件。发布前使用无登录会话检查应用清单和三个下载地址。

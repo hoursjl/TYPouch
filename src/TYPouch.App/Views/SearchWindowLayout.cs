@@ -6,6 +6,14 @@ namespace TYPouch.App.Views;
 // Work-area values use WPF device-independent units, including Windows display scaling.
 internal static class SearchWindowLayout
 {
+    internal static Point ClampPosition(Rect workArea, Size window, Point position)
+    {
+        const double margin = 16;
+        return new Point(
+            Math.Clamp(position.X, workArea.Left + margin, Math.Max(workArea.Left + margin, workArea.Right - window.Width - margin)),
+            Math.Clamp(position.Y, workArea.Top + margin, Math.Max(workArea.Top + margin, workArea.Bottom - window.Height - margin)));
+    }
+
     public static Rect Calculate(Rect workArea, WindowConfig config, bool compact, bool lan)
     {
         var availableWidth = Math.Max(1, workArea.Width - 32);

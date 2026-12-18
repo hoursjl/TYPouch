@@ -7,7 +7,7 @@ public sealed partial class FlyingMouseController
         _adapter is { } adapter && _peers.TryGetValue(id, out var peer) &&
         peer.Channel.PeerDiagnosticProtocol == FlyingMouseOnlineDiagnostics.Protocol && !peer.Channel.Closed.IsCancellationRequested &&
         Trusted.Any(trust => trust.Fingerprint == id && trust.Certificate == peer.Channel.PeerCertificate)
-            ? new(id, peer.Channel.PeerAddress, adapter.Address, peer.Channel.Closed) : null;
+            ? new(id, peer.Channel.PeerAddress, adapter.Address, peer.Channel.Closed, peer.Channel.PeerRole == "Host") : null;
 
     // Read published state without taking the input gate.
     internal FlyingMouseDiagnosticRoute ReadDiagnosticRoute()

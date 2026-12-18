@@ -30,7 +30,7 @@ public sealed partial class FlyingMouseWindow : Window
     private readonly ComboBox _role = new() { MinWidth = 150, ItemsSource = new[] { "作为主机", "作为从机" } };
     private readonly ComboBox _adapter = new() { MinWidth = 360 };
     private readonly Button _enable = new() { MinWidth = 110 };
-    private Button _pair = null!, _reconnect = null!;
+    private Button _pair = null!, _reconnect = null!, _repairAdministratorInput = null!;
     private readonly TextBlock _pairHint = Hint("选择发现的电脑后请求配对。");
     private readonly ListBox _candidates = new() { Height = 130 };
     private readonly ListBox _trusted = new() { Height = 130 };
@@ -129,6 +129,12 @@ public sealed partial class FlyingMouseWindow : Window
             if (_trusted.SelectedItem is FlyingMouseRow row && MessageBox.Show(this, "撤销“" + _controller.DeviceName(row.Id) + "”的飞鼠配对？此后需要双端重新授权。",
                 "撤销配对", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) await _controller.RevokeAsync(row.Id);
         })));
+        _repairAdministratorInput = ActionButton("恢复管理员窗口输入", async () =>
+        {
+            string message = await _controller.RepairAdministratorInputAsync();
+            if (message.Length != 0) MessageBox.Show(this, message, "飞鼠", MessageBoxButton.OK, MessageBoxImage.Information);
+        });
+        panel.Children.Add(_repairAdministratorInput);
         panel.Children.Add(Hint("首次配对须在两端核对相同的 8 位验证码并明确允许。发现信息只是候选，不能直接授予控制权限。")); return panel;
     }
     private async Task ReconnectAsync()
@@ -156,6 +162,8 @@ public sealed partial class FlyingMouseWindow : Window
         _reconnect.Content = connected ? "已连接" : !_controller.Enabled || offline ? "重新连接" : "恢复控制";
         _reconnect.IsEnabled = !_busy && _controller.Trusted.Count > 0 && !connected &&
             (!_controller.Enabled || offline && host || !offline && _controller.LayoutReady && _controller.InputReady?.Invoke() == true);
+        _repairAdministratorInput.Visibility = !host && _controller.Trusted.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _repairAdministratorInput.IsEnabled = !_busy && _controller.CanRepairAdministratorInput;
     }
     private UIElement BuildLayout()
     {
@@ -269,7 +277,7 @@ public sealed partial class FlyingMouseWindow : Window
         panel.Children.Add(Hint("诊断日志统一在 TYPouch 的“设置 → 常规”中管理。"));
         panel.Children.Add(Heading("连接与安全边界"));
         panel.Children.Add(Hint("键鼠与剪贴板经已配对身份加密传输，不传画面，不依赖聊天。剪贴板开关须双方允许；关闭飞鼠、断线和撤权会取消传输。已收到的文件暂存保留供粘贴，程序下次启动清理超过 7 天的暂存。配对长期保存，启用飞鼠后自动共享；打开或保存设置不结束当前控制。身份密钥由当前 Windows 用户保护。"));
-        panel.Children.Add(Hint("断线、睡眠、锁屏或输入不可用时释放远端输入；条件恢复后自动连接，当前目标回到主机。从机自己的键鼠与远端输入共存，打开设置和截图不结束共享。从机的管理员窗口限制普通权限的远端输入时，会保留当前控制目标；用从机键鼠切回普通窗口可恢复。UAC／锁屏仍按系统桌面状态恢复。防火墙阻断请按系统策略处理；程序不自动改防火墙。"));
+        panel.Children.Add(Hint("断线、睡眠、锁屏或输入不可用时释放远端输入；条件恢复后自动连接，当前目标回到主机。从机自己的键鼠与远端输入共存，打开设置和截图不结束共享。如果操作任务管理器等管理员窗口时回到主机，在从机的“电脑与配对”中选“恢复管理员窗口输入”。UAC／锁屏仍按系统桌面状态恢复。防火墙阻断请按系统策略处理；程序不自动改防火墙。"));
         return panel;
     }
     private async void SaveChecks(object sender, RoutedEventArgs e)

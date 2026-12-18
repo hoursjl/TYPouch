@@ -42,6 +42,7 @@ public sealed partial class FlyingMouseController
     private long _blockedGeneration = -1;
     private long _authorityRevision;
     internal event Action? InputRevoked;
+    internal Func<bool>? VerifyRemotePointer { get; set; }
     internal bool InputBlocked { get { lock (InputGate) return _blockedGeneration == RouteGeneration; } }
 
     internal FlyingMousePointerWatchdog? PointerWatchdog => _sendRoute?.PointerWatchdog;
@@ -191,6 +192,7 @@ public sealed partial class FlyingMouseController
             if (_receiveRoute is not { } route || route.Peer != peer ||
                 !route.Lease.Accept(peer.Channel.PeerFingerprint, input, Environment.TickCount64))
                 throw new AuthenticationException("输入会话、序号或布局无效。");
+            LogDiagnosticButton(FlyingMouseEvent.InputButtonReceived, input, RouteGeneration);
             // Revoke/release uses the same gate, so no injected down can follow its release.
             // Local keyboard consent can change without interrupting mouse control or sequencing.
             if ((input.Kind != InputKind.Key || Preferences.Keyboard) && InjectInput is { } inject)
@@ -258,9 +260,10 @@ public sealed partial class FlyingMouseController
                 {
                     // Validate after acquiring the writer; queued input cannot cross a revoke or switch.
                     if (!ReferenceEquals(_sendRoute, route) || route.Generation != generation ||
-                        (input.Kind == InputKind.Key && !route.Keyboard)) return null;
+                        (input.Kind == InputKind.Key && !route.Keyboard) || VerifyRemotePointer?.Invoke() == false) return null;
                     var authorized = input with { GroupId = route.Group, LayoutVersion = route.Version, LayoutDigest = route.Digest,
                         Epoch = route.Epoch, Target = route.Target, Sequence = ++_inputSequence };
+                    LogDiagnosticButton(FlyingMouseEvent.InputButtonAuthorized, authorized, generation);
                     return authorized with { AdministratorProof = SignAdministratorEvent(route.Peer, route.Epoch,
                         AdministratorInputEvent.FromControlInput(authorized)) };
                 }
@@ -279,5 +282,14 @@ public sealed partial class FlyingMouseController
                 Log(FlyingMouseEvent.InputFailed, error: e); RecoverInput("输入通道中断 · 等待自动恢复", FlyingMouseReason.Network);
             });
         }
+    }
+    private void LogDiagnosticButton(FlyingMouseEvent kind, ControlInput input, long generation)
+    {
+        if (input.Kind != InputKind.Button || Diagnostics is not { Profile: FlyingMouseLogProfile.Test } diagnostics) return;
+        diagnostics.Write(kind, new()
+        {
+            Session = input.Epoch, Target = input.Target, Generation = generation,
+            Value = input.Sequence, Flags = input.Code | (input.Up ? 0x100 : 0)
+        });
     }
 }

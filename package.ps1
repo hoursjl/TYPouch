@@ -15,7 +15,7 @@ param(
     [ValidateSet('Test', 'Stable')]
     [string]$Channel = 'Stable',
     [ValidateSet('Full', 'Light', 'Both')]
-    [string]$Variant = 'Full',
+    [string]$Variant = 'Light',
     [ValidateSet('Unpacked', 'Installer', 'All')]
     [string]$Format = 'All',
     [string]$CompilerPath,
@@ -186,11 +186,15 @@ if (-not (Test-Path -LiteralPath $changeLog -PathType Leaf)) { throw 'Missing CH
 if (-not (Test-Path -LiteralPath $userGuide -PathType Leaf)) { throw 'Missing USER_GUIDE.md.' }
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw '.NET 8 SDK is required.' }
 if ($Variant -ne 'Light' -and [string]::IsNullOrWhiteSpace($ModelDirectory)) { throw 'ModelDirectory is required for Full distributions.' }
-if ($OnlineRelease -and ($Channel -ne 'Stable' -or $Variant -ne 'Both' -or $Format -eq 'Unpacked')) {
-    throw 'OnlineRelease requires the stable channel, Both variants and an installer format.'
+if ($OnlineRelease -and ($Channel -ne 'Stable' -or $Variant -eq 'Full' -or $Format -eq 'Unpacked')) {
+    throw 'OnlineRelease requires the stable channel and a Light installer.'
 }
 if ($ComponentVersion -and (-not $OnlineRelease -or $ComponentVersion -notmatch '\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z')) {
     throw 'ComponentVersion requires OnlineRelease and a canonical major.minor.patch version.'
+}
+$exportComponents = $OnlineRelease -and ($Variant -eq 'Both' -or $ComponentVersion)
+if ($exportComponents -and [string]::IsNullOrWhiteSpace($ModelDirectory)) {
+    throw 'ModelDirectory is required when exporting component archives.'
 }
 [xml]$projectXml = [IO.File]::ReadAllText($project)
 $previousVersion = $projectXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
@@ -223,7 +227,7 @@ if ([IO.File]::ReadAllText($userGuide) -notmatch ('(?m)^适用版本：\s*' + [r
 }
 
 $modelPacks = @()
-if ($Variant -ne 'Light') { $modelPacks = @(Get-ValidatedModelPacks $ModelDirectory) }
+if ($Variant -ne 'Light' -or $exportComponents) { $modelPacks = @(Get-ValidatedModelPacks $ModelDirectory) }
 if ([string]::IsNullOrWhiteSpace($OcrDirectory)) { throw 'OcrDirectory is required for the bundled or optional offline OCR component.' }
 $ocrRoot = [IO.Path]::GetFullPath($OcrDirectory)
 if ($ocrRoot -notmatch '^[a-zA-Z]:\\' -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($ocrRoot)).DriveType -eq [IO.DriveType]::Network) {
@@ -337,6 +341,14 @@ if ($Format -ne 'Unpacked') {
     $compile = 'call "{0}" && cl.exe /nologo /std:c++17 /MT /O2 /W4 /WX /DUNICODE /D_UNICODE /Fo"{1}" /Fe"{2}" "{3}" /link /SUBSYSTEM:WINDOWS /MANIFESTUAC:level=asInvoker shell32.lib ole32.lib uuid.lib' -f $vcvars, $object, $launcher, $inputSource
     & $env:ComSpec /d /c $compile 2>&1 | Tee-Object -FilePath (Join-Path $stage 'input-host-bootstrap.log')
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Administrator input launcher build failed.' }
+    $desktopLauncher = Join-Path $stage 'StartTYPouch.exe'
+    $desktopSource = Join-Path $repoRoot 'installer/StartTYPouch.cpp'
+    $desktopObject = Join-Path $stage 'start-typouch.obj'
+    Write-Output "STAGE=desktop-launcher VERSION=$version"
+    $compile = 'call "{0}" && cl.exe /nologo /std:c++17 /utf-8 /MT /O2 /W4 /WX /DUNICODE /D_UNICODE /Fo"{1}" /Fe"{2}" "{3}" /link /SUBSYSTEM:WINDOWS /MANIFESTUAC:level=asInvoker advapi32.lib shell32.lib user32.lib userenv.lib' -f $vcvars, $desktopObject, $desktopLauncher, $desktopSource
+    & $env:ComSpec /d /c $compile 2>&1 | Tee-Object -FilePath (Join-Path $stage 'desktop-launcher.log')
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $desktopLauncher -PathType Leaf)) { throw 'Desktop launcher build failed.' }
+    $desktopLauncherHash = (Get-FileHash -LiteralPath $desktopLauncher -Algorithm SHA256).Hash
     Assert-PackTree $inputPayload
     Write-Output "STAGE=input-host-installer VERSION=$version"
     $inputInstaller = Join-Path $repoRoot 'installer/TYPouch.InputHost.iss'
@@ -408,8 +420,9 @@ foreach ($name in @('Everything.exe', 'Everything.lng', 'License.txt', 'Everythi
 }
 
 # Copy only validated declarations, retaining the exact validated metadata snapshot.
+$stagedModelRoot = if ($Variant -eq 'Light') { Join-Path $stage 'component-models' } else { Join-Path $payload 'data/models' }
 foreach ($pack in $modelPacks) {
-    $destinationRoot = Join-Path $payload ('data\models\' + $pack.Id)
+    $destinationRoot = Join-Path $stagedModelRoot $pack.Id
     New-Item -ItemType Directory -Path $destinationRoot -Force | Out-Null
     Write-Output "STAGE=copy-model ID=$($pack.Id) FILES=$($pack.Entries.Count)"
     $copied = 0
@@ -532,7 +545,8 @@ SHA256SUMS.txt covers the original payload, excluding this manifest itself.
         if ($packageVariant -eq 'Full') { $includedPacks = $modelPacks }
         Write-ModelFilesInclude $includedPacks $payload $modelInclude
         $compilerArgs = @('/Qp', "/DAppVersion=$version", "/DReleaseChannel=$Channel", "/DPackageVariant=$packageVariant", "/DModelFilesInclude=$modelInclude",
-            "/DPayloadDirectory=$payload", "/DOutputDirectory=$compilerOutput", "/DInputHostInstaller=$built", "/DInputHostSHA256=$inputHostHash", $installerScript)
+            "/DPayloadDirectory=$payload", "/DOutputDirectory=$compilerOutput", "/DInputHostInstaller=$built", "/DInputHostSHA256=$inputHostHash",
+            "/DDesktopLauncher=$desktopLauncher", "/DDesktopLauncherSHA256=$desktopLauncherHash", $installerScript)
         & $CompilerPath @compilerArgs 2>&1 | Tee-Object -FilePath (Join-Path $stage ("installer-" + $packageVariant + '.log')) | ForEach-Object { Write-Output $_ }
         if ($LASTEXITCODE -ne 0) { throw "Installer compile failed ($LASTEXITCODE). Work: $stage" }
         $builtInstaller = Join-Path $compilerOutput $installerName
@@ -560,9 +574,14 @@ if ($Channel -eq 'Stable' -and $Format -ne 'Unpacked') {
     & (Join-Path $repoRoot 'installer/Export-ReleaseHistory.ps1') -ChangeLog $changeLog -OutputDirectory $outputRoot -Version $version
 }
 if ($OnlineRelease) {
-    if (-not $ComponentVersion) { $ComponentVersion = $version }
-    & (Join-Path $repoRoot 'installer/Export-OnlineRelease.ps1') -Version $version -ComponentVersion $ComponentVersion `
-        -OutputDirectory $outputRoot -PayloadDirectory $fullPayload -OcrArchive $ocrArchive
+    $releaseAssets = @{ Version = $version; OutputDirectory = $outputRoot }
+    if ($exportComponents) {
+        $releaseAssets.ComponentVersion = if ($ComponentVersion) { $ComponentVersion } else { $version }
+        $releaseAssets.ModelRoot = $stagedModelRoot
+        $releaseAssets.OcrManifest = Join-Path $ocrDestinationRoot 'ocr-runtime.json'
+        $releaseAssets.OcrArchive = $ocrArchive
+    }
+    & (Join-Path $repoRoot 'installer/Export-OnlineRelease.ps1') @releaseAssets
 }
 if (-not $KeepWork) {
     $resolvedStage = [IO.Path]::GetFullPath($stage)

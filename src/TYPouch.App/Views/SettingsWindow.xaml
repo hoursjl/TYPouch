@@ -76,18 +76,15 @@
      <TextBlock Text="默认保留简洁日志。勾选并保存后，各功能记录更多诊断信息。日志达到上限时自动滚动覆盖。" Style="{StaticResource Hint}"/>
      <Button Content="打开日志文件夹" HorizontalAlignment="Left" Click="OpenLogs_Click"/>
      <StackPanel Margin="0,18,0,0">
-      <TextBlock Text="联机诊断" Style="{StaticResource SectionTitle}"/>
-      <StackPanel Orientation="Horizontal">
+      <TextBlock Text="联机调试模式" Style="{StaticResource SectionTitle}"/>
+      <StackPanel x:Name="DiagnosticStartPanel" Orientation="Horizontal">
        <ComboBox x:Name="DiagnosticDevice" IsEnabled="False" MinWidth="200" MaxWidth="370" DisplayMemberPath="Name" SelectedValuePath="Id" AutomationProperties.Name="诊断设备"/>
-       <Button x:Name="DiagnosticStart" Content="开始诊断" IsEnabled="False" Margin="10,0,0,0"/>
+       <Button x:Name="DiagnosticStart" Content="开启调试模式" IsEnabled="False" Margin="10,0,0,0"/>
       </StackPanel>
       <TextBlock x:Name="DiagnosticStatus" Text="请先连接已配对的电脑。" Style="{StaticResource Hint}" AutomationProperties.LiveSetting="Polite"/>
       <WrapPanel>
-       <Button x:Name="DiagnosticAllow" Content="允许" Visibility="Collapsed" Margin="0,0,10,0"/>
-       <Button x:Name="DiagnosticDeny" Content="拒绝" Visibility="Collapsed" Margin="0,0,10,0"/>
-       <Button x:Name="DiagnosticCollect" Content="收集两端诊断" Visibility="Collapsed" Margin="0,0,10,0"/>
-       <Button x:Name="DiagnosticEnd" Content="结束诊断" Visibility="Collapsed" Margin="0,0,10,0"/>
-       <Button x:Name="DiagnosticSave" Content="保存诊断包" Visibility="Collapsed"/>
+       <Button x:Name="DiagnosticCollect" Content="立即刷新两端日志" Visibility="Collapsed" Margin="0,0,10,0"/>
+       <Button x:Name="DiagnosticEnd" Content="结束调试模式" Visibility="Collapsed"/>
       </WrapPanel>
      </StackPanel>
     </StackPanel></Border>

@@ -94,7 +94,7 @@ dotnet run --project src/TYPouch.App/TYPouch.App.csproj
 ./package.ps1 -Variant Both -ModelDirectory 'D:/offline-models' -OcrDirectory 'D:/offline-ocr' -Format All -CompilerPath 'C:/tools/Inno Setup 6/ISCC.exe'
 ```
 
-`-Variant Full`（默认）打包完整引擎，`Light` 不要求模型目录，`Both` 一次构建生成两种包。Full/Both 的 `-ModelDirectory` 指向同时包含 `runtime`、`opus-mt-en-zh`、`opus-mt-zh-en` 的模型根目录；打包前校验全部声明文件，仅复制有效载荷和许可，不包含下载缓存。`Unpacked` 生成版本化的免安装目录；`Installer` 仅生成安装 EXE，`All` 同时生成两者。正式安装包附带 `.sha256` 校验文件，载荷内有 `SHA256SUMS.txt`。Light 的 OCR 组件另以 ZIP 分发。安装器编译需要 Inno Setup 6，版本号取自应用项目文件。同号重打覆盖同名产物。
+`-Variant Light` 是默认构建，日常发布使用 Light 安装包。可显式选择 `Full` 构建完整离线包，或选择 `Both` 构建两种包。Full、Both 和翻译组件导出使用 `-ModelDirectory`，目录包含 `runtime`、`opus-mt-en-zh`、`opus-mt-zh-en`，构建前逐项校验。`Unpacked` 生成免安装目录，`Installer` 生成安装 EXE，`All` 同时生成两者。安装器使用 Inno Setup 6，版本号取自应用项目文件。正式安装包附带 `.sha256` 校验文件，载荷内有 `SHA256SUMS.txt`。同号重打覆盖同名产物。
 
 两种包均须传入 `-OcrDirectory`，指向包含 `ocr-runtime.json` 的双引擎运行时根目录。打包时校验清单中的路径、大小和 SHA-256，拒绝未声明文件；该目录包含 RapidOCR 模型、wxOCR 组件、独立 Python 和许可资料，不能用普通 Python 安装目录代替。Full 安装时可分别选择离线翻译和离线 OCR，默认勾选两项。Light 省略这两项运行时。在「设置 → 截图」可直接导入 `TYPouch-<版本>-OCR-win-x64.zip`，在「设置 → 翻译」可导入对应方向的离线翻译 ZIP。原目录升级保留已有组件。
 

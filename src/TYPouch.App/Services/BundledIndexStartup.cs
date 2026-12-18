@@ -10,6 +10,7 @@ public sealed class BundledIndexStartup
     private readonly Func<CancellationToken, Task<bool>> _initialize;
     private readonly Func<CancellationToken, Task<int>> _startService;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private bool _attemptedServiceStart;
     public string AutomaticAttemptPath => Path.Combine(_index.DataDirectory, "automatic-setup-attempted");
 
     public BundledIndexStartup(BundledIndexService index, Func<bool>? serviceExists = null,
@@ -33,12 +34,13 @@ public sealed class BundledIndexStartup
         {
             var status = await _index.StartAsync(cancellationToken: cancellationToken);
             if (status.State != BundledIndexState.NeedsNtfsPermission) return status;
-            // Explicit retry can start a registered service without replacing or stopping it.
             if (_serviceExists())
             {
-                if (!retryInitialization)
-                    return status with { Message = "本地索引服务尚未就绪，请点击“重试索引准备”启动服务并恢复索引。" };
+                // Startup gets one attempt per run. A user can retry explicitly after cancellation.
+                if (_attemptedServiceStart && !retryInitialization)
+                    return status with { Message = "本地索引服务尚未就绪，可点击“重试索引准备”。" };
                 cancellationToken.ThrowIfCancellationRequested();
+                _attemptedServiceStart = true;
                 int result = await _startService(cancellationToken);
                 if (result is not (0 or 1056))
                     return status with { Message = result switch

@@ -5,16 +5,21 @@ Create GitHub Release manifests and component archives from a verified package s
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][version]$Version,
-    [Parameter(Mandatory)][version]$ComponentVersion,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [Parameter(Mandatory)][string]$PayloadDirectory,
-    [Parameter(Mandatory)][string]$OcrArchive
+    [version]$ComponentVersion,
+    [string]$ModelRoot,
+    [string]$OcrManifest,
+    [string]$OcrArchive
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($Version.Build -lt 0 -or $Version.Revision -ge 0 -or $ComponentVersion.Build -lt 0 -or $ComponentVersion.Revision -ge 0) {
+if ($Version.Build -lt 0 -or $Version.Revision -ge 0 -or
+    ($ComponentVersion -and ($ComponentVersion.Build -lt 0 -or $ComponentVersion.Revision -ge 0))) {
     throw 'Release and component versions must have three numeric parts.'
+}
+if ($ComponentVersion -and (!$ModelRoot -or !$OcrManifest -or !$OcrArchive)) {
+    throw 'Component export requires verified model and OCR inputs.'
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -23,7 +28,7 @@ if (Test-Path -LiteralPath $destination) { throw "Online release output already 
 $stage = $destination + '.pending-' + [Guid]::NewGuid().ToString('N')
 $componentsPath = Join-Path $stage 'components'
 $appPath = Join-Path $stage 'app'
-New-Item -ItemType Directory -Path $appPath, $componentsPath | Out-Null
+New-Item -ItemType Directory -Path $appPath | Out-Null
 
 function Get-ReleaseAsset([string]$Path) {
     $file = Get-Item -LiteralPath $Path
@@ -59,14 +64,19 @@ $installer = Join-Path $OutputDirectory "TYPouch-$Version-Light-Setup-win-x64.ex
 $app = [ordered]@{ schema = 1; channel = 'stable'; version = "$Version"; installer = (Get-ReleaseAsset $installer) }
 Write-Catalog (Join-Path $appPath 'typouch-update-win-x64.json') $app
 
+if (!$ComponentVersion) {
+    [IO.Directory]::Move($stage, $destination)
+    Write-Output "STAGE=online-release-complete VERSION=$Version DIRECTORY=$destination"
+    return
+}
+
+New-Item -ItemType Directory -Path $componentsPath | Out-Null
 $components = [ordered]@{}
 $ocrDestination = Join-Path $componentsPath "TYPouch-ocr-$ComponentVersion-win-x64.zip"
 Copy-Item -LiteralPath $OcrArchive -Destination $ocrDestination
-$ocrManifest = Join-Path $PayloadDirectory 'Runtime/Ocr/ocr-runtime.json'
 $components['ocr'] = [ordered]@{ version = "$ComponentVersion"; archive = (Get-ReleaseAsset $ocrDestination)
-    manifestSha256 = (Get-FileHash -LiteralPath $ocrManifest -Algorithm SHA256).Hash.ToLowerInvariant() }
+    manifestSha256 = (Get-FileHash -LiteralPath $OcrManifest -Algorithm SHA256).Hash.ToLowerInvariant() }
 
-$modelRoot = Join-Path $PayloadDirectory 'data/models'
 $runtimeDigest = (Get-FileHash -LiteralPath (Join-Path $modelRoot 'runtime/model.json') -Algorithm SHA256).Hash.ToLowerInvariant()
 foreach ($id in @('opus-mt-en-zh', 'opus-mt-zh-en')) {
     $archivePath = Join-Path $componentsPath "TYPouch-$id-$ComponentVersion-win-x64.zip"

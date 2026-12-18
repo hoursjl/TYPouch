@@ -100,7 +100,7 @@ public partial class App : Application
             _lanAttentionEnabled = _lan.Enabled;
         };
         _ = InitializeLanAsync();
-        InitializeFlyingMouse();
+        InitializeFlyingMouse(e.Args.Contains("--after-install", StringComparer.Ordinal));
         InstallHotkeys();
         if (_configStore.UsedDefaults) _statusNotice = "配置文件无法读取，当前使用默认设置。";
         _log.TryWrite(AppLogEvent.ConfigurationLoaded);
@@ -145,7 +145,7 @@ public partial class App : Application
         catch (Exception ex) when (LanController.Expected(ex)) { _statusNotice = "局域网未启动：" + ex.Message; }
     }
 
-    private void InitializeFlyingMouse()
+    private void InitializeFlyingMouse(bool afterInstall = false)
     {
         try
         {
@@ -158,8 +158,6 @@ public partial class App : Application
             }
             _flyingMouse.Diagnostics = _flyingDiagnostics;
             _flyingMouse.OnlineDiagnostics.LogDirectory = AppPaths.Current.LogsDirectory;
-            _flyingMouse.OnlineDiagnostics.ConfirmationRequested += peer =>
-                _tray?.ShowNotification("TYPouch 联机诊断", $"{_flyingMouse.DeviceName(peer)} 请求采样状态和最近日志。请在设置的常规页确认。");
             _flyingClipboard = new(_flyingMouse, Dispatcher, new FlyingMouseClipboardNative(), Path.Combine(AppPaths.Current.DataDirectory, "flying-mouse-clipboard"));
             _flyingDrag = new(_flyingMouse, Dispatcher, Path.Combine(AppPaths.Current.DataDirectory, "flying-mouse-drag"));
             _flyingDrag.Changed += () => _flyingMouse.UpdateClipboardStatus(_flyingDrag.Status);
@@ -174,13 +172,13 @@ public partial class App : Application
             _flyingMouse.ConfirmPairingAsync = FlyingMouseDialogs.ConfirmAsync;
             _flyingMouse.InputReady = () => _flyingInputReady && _flyingInput?.Healthy == true;
             _flyingMouse.Changed += OnFlyingMouseChanged;
-            if (_flyingMouse.Preferences.Enabled) _ = StartFlyingMouseAsync();
+            if (_flyingMouse.Preferences.Enabled) _ = StartFlyingMouseAsync(afterInstall);
         }
         catch (Exception ex) when (FlyingMouseController.Expected(ex)) { _flyingDiagnostics?.Write(FlyingMouseEvent.Stopped, error: ex); _statusNotice = "飞鼠配置无法读取，已保持关闭：" + ex.Message; }
     }
-    private async Task StartFlyingMouseAsync()
+    private async Task StartFlyingMouseAsync(bool afterInstall)
     {
-        try { if (_flyingMouse is not null) await _flyingMouse.StartAsync(); }
+        try { if (_flyingMouse is not null) await _flyingMouse.StartAsync(afterInstall); }
         catch (Exception ex) when (FlyingMouseController.Expected(ex)) { _flyingMouse?.Log(FlyingMouseEvent.Stopped, error: ex); _statusNotice = "飞鼠未启动：" + ex.Message; }
     }
     private async void OnFlyingMouseChanged()

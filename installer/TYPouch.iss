@@ -13,6 +13,12 @@
 #ifndef InputHostInstaller
   #error InputHostInstaller must be supplied by package.ps1.
 #endif
+#ifndef DesktopLauncher
+  #error DesktopLauncher must be supplied by package.ps1.
+#endif
+#ifndef DesktopLauncherSHA256
+  #error DesktopLauncherSHA256 must be supplied by package.ps1.
+#endif
 #ifndef PackageVariant
   #define PackageVariant "Full"
 #endif
@@ -79,6 +85,7 @@ Name: "offlineocr"; Description: "安装离线 OCR（识别截图文字）"; Gro
 
 [Files]
 Source: "{#InputHostInstaller}"; DestName: "InputHostSetup.exe"; Flags: dontcopy
+Source: "{#DesktopLauncher}"; DestName: "StartTYPouch.exe"; Flags: dontcopy
 Source: "{#PayloadDirectory}\*"; DestDir: "{app}"; Excludes: "\data,\Runtime\Ocr"; Flags: ignoreversion recursesubdirs createallsubdirs
 #if PackageVariant == "Full"
 Source: "{#PayloadDirectory}\Runtime\Ocr\*"; DestDir: "{app}\Runtime\Ocr"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: offlineocr
@@ -108,7 +115,8 @@ Name: "{autodesktop}\TYPouch"; Filename: "{app}\TYPouch.exe"; WorkingDir: "{app}
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TYPouch"; ValueData: """{app}\TYPouch.exe"""; Tasks: autostart; Check: not IsOnlineUpdate
 
 [Run]
-Filename: "{app}\TYPouch.exe"; Description: "运行 TYPouch"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanStartTYPouchAfterInstall
+Filename: "{app}\TYPouch.exe"; Parameters: "--after-install"; Description: "运行 TYPouch"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: IsStandardSetup
+Filename: "{tmp}\StartTYPouch.exe"; Parameters: """{app}"" --report-failure"; Description: "运行 TYPouch"; WorkingDir: "{tmp}"; Flags: runhidden waituntilterminated postinstall skipifsilent runascurrentuser; Check: IsElevatedSetup; BeforeInstall: PrepareDesktopLauncher
 
 [Code]
 const
@@ -160,10 +168,14 @@ begin
   end;
 end;
 
-function CanStartTYPouchAfterInstall: Boolean;
+function IsStandardSetup: Boolean;
 begin
-  { An already elevated Setup has no unelevated original user to launch as. }
   Result := not IsAdmin;
+end;
+
+function IsElevatedSetup: Boolean;
+begin
+  Result := IsAdmin;
 end;
 
 procedure InitializeWizard;
@@ -207,15 +219,15 @@ begin
   Result := True;
 end;
 
+procedure PrepareDesktopLauncher;
+begin
+  ExtractTemporaryFile('StartTYPouch.exe');
+  if CompareText(GetSHA256OfFile(ExpandConstant('{tmp}\StartTYPouch.exe')), '{#DesktopLauncherSHA256}') <> 0 then
+    RaiseException('TYPouch 启动组件校验失败。');
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpFinished) and IsAdmin and not WizardForm.YesRadio.Visible then
-  begin
-    WizardForm.FinishedLabel.Caption :=
-      '安装已完成。请从开始菜单打开 TYPouch，以便接收资源管理器拖入的文件。';
-    WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
-  end;
-
   { Tasks do not exist in InitializeWizard; apply once after Inno creates them. }
   if (CurPageID = wpSelectTasks) and StartupDefaultPending then
   begin

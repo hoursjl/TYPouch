@@ -68,9 +68,9 @@
                                 ToolTip="局域网多电脑键鼠操控" AutomationProperties.Name="飞鼠" Foreground="{DynamicResource ModeTabInactiveTextBrush}" />
                     </StackPanel>
                 </Border>
-                <!-- Keep the communication header movable without intercepting its controls. -->
-                <Thumb x:Name="LanMoveHandle" Grid.Column="1" Visibility="Collapsed"
-                       Cursor="SizeAll" ToolTip="拖动窗口" DragDelta="OnLanMoveDelta">
+                <!-- The blank header area moves the window without intercepting its controls. -->
+                <Thumb x:Name="WindowMoveHandle" Grid.Column="1"
+                       Cursor="SizeAll" ToolTip="拖动窗口" DragDelta="OnWindowMoveDelta">
                     <Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="Transparent" /></ControlTemplate></Thumb.Template>
                 </Thumb>
                 <StackPanel x:Name="LocalMatchOptions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0">

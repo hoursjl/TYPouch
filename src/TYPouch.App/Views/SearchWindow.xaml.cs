@@ -32,7 +32,7 @@ public partial class SearchWindow : Window
     private string _searchDraft = string.Empty;
     private string _lanDraft = string.Empty;
     private double _lanWidth, _lanHeight;
-    private Point? _lanPosition;
+    private Point? _lanPosition, _searchPosition;
     private HwndSource? _nativeSource;
     private DispatcherOperation? _deferredResize;
     private DispatcherOperation? _deferredQueryFocus;
@@ -251,6 +251,7 @@ public partial class SearchWindow : Window
 
     public void ApplyConfig(WindowConfig window, BehaviorConfig behavior)
     {
+        if (_window.TopPercent != window.TopPercent) _searchPosition = null;
         _window = window;
         _behavior = behavior;
         RefreshPlaceholder();
@@ -379,7 +380,6 @@ public partial class SearchWindow : Window
         Topmost = !lan && _window.AlwaysOnTop;
         ResizeMode = lan ? ResizeMode.CanResize : ResizeMode.NoResize;
         LanResizeEdges.Visibility = lan ? Visibility.Visible : Visibility.Collapsed;
-        LanMoveHandle.Visibility = lan ? Visibility.Visible : Visibility.Collapsed;
         if (lan)
         {
             var width = _lanWidth > 0 ? _lanWidth : _lan?.Preferences.WindowWidth ?? 0;
@@ -389,12 +389,9 @@ public partial class SearchWindow : Window
             bounds.Height = Math.Min(area.Height - 32, height > 0 ? height : bounds.Height);
             bounds.X = area.Left + (area.Width - bounds.Width) / 2;
             bounds.Y = Math.Min(bounds.Y, area.Bottom - bounds.Height - 16);
-            if (_lanPosition is { } position)
-            {
-                bounds.X = Math.Clamp(position.X, area.Left + 16, area.Right - bounds.Width - 16);
-                bounds.Y = Math.Clamp(position.Y, area.Top + 16, area.Bottom - bounds.Height - 16);
-            }
         }
+        if ((lan ? _lanPosition : _searchPosition) is { } position)
+            bounds.Location = SearchWindowLayout.ClampPosition(SystemParameters.WorkArea, bounds.Size, position);
         Width = bounds.Width; Height = bounds.Height;
         Left = bounds.Left; Top = bounds.Top;
     }
@@ -431,13 +428,14 @@ public partial class SearchWindow : Window
         e.Handled = true;
     }
 
-    private void OnLanMoveDelta(object sender, DragDeltaEventArgs e)
+    private void OnWindowMoveDelta(object sender, DragDeltaEventArgs e)
     {
-        if (_mode != SearchMode.Lan) return;
-        var area = SystemParameters.WorkArea;
-        Left = Math.Clamp(Left + e.HorizontalChange, area.Left + 16, area.Right - Width - 16);
-        Top = Math.Clamp(Top + e.VerticalChange, area.Top + 16, area.Bottom - Height - 16);
-        _lanPosition = new Point(Left, Top);
+        var position = SearchWindowLayout.ClampPosition(SystemParameters.WorkArea, new Size(Width, Height),
+            new Point(Left + e.HorizontalChange, Top + e.VerticalChange));
+        if (_mode == SearchMode.Lan) _lanPosition = position;
+        else _searchPosition = position;
+        Left = position.X;
+        Top = position.Y;
         e.Handled = true;
     }
 

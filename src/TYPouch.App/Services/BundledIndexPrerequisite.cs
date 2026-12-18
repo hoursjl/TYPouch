@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.Win32;
 
@@ -47,6 +48,9 @@ public static class BundledIndexPrerequisite
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
+            int nativeResult = await Task.Run(TryStartExistingService, cancellationToken);
+            if (nativeResult != 5) return nativeResult; // ERROR_ACCESS_DENIED
+            cancellationToken.ThrowIfCancellationRequested();
             // Shell elevation can wait for UAC; keep it off the UI thread.
             using var process = await Task.Run(() => Process.Start(CreateServiceStartInfo()), cancellationToken);
             if (process is null) return 1;
@@ -58,6 +62,50 @@ public static class BundledIndexPrerequisite
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { return 1223; }
     }
+
+    private static int TryStartExistingService()
+    {
+        nint manager = OpenSCManager(null, null, 0x0001);
+        if (manager == 0) return Marshal.GetLastWin32Error();
+        try
+        {
+            // Check first so a service already starting never causes an elevation prompt.
+            nint query = OpenService(manager, "Everything", 0x0004);
+            if (query == 0) return Marshal.GetLastWin32Error();
+            try
+            {
+                if (!QueryServiceStatus(query, out var status)) return Marshal.GetLastWin32Error();
+                if (status.CurrentState is 2 or 4) return 1056; // SERVICE_START_PENDING or SERVICE_RUNNING
+            }
+            finally { CloseServiceHandle(query); }
+
+            nint start = OpenService(manager, "Everything", 0x0010);
+            if (start == 0) return Marshal.GetLastWin32Error();
+            try { return StartService(start, 0, 0) ? 0 : Marshal.GetLastWin32Error(); }
+            finally { CloseServiceHandle(start); }
+        }
+        finally { CloseServiceHandle(manager); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ServiceStatus
+    {
+        public uint ServiceType, CurrentState, ControlsAccepted, Win32ExitCode, ServiceSpecificExitCode, CheckPoint, WaitHint;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint OpenSCManager(string? machineName, string? databaseName, uint access);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint OpenService(nint manager, string serviceName, uint access);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryServiceStatus(nint service, out ServiceStatus status);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool StartService(nint service, uint argumentCount, nint arguments);
+    [DllImport("advapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseServiceHandle(nint handle);
 
     public static async Task<bool> InitializeAsync(CancellationToken cancellationToken = default)
     {

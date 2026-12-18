@@ -16,6 +16,7 @@ internal sealed record FlyingMouseDiagnosticSnapshot(DateTimeOffset StartUtc, Da
 {
     public int? AppIntegrityLevel { get; init; }
     public int? DesktopShellIntegrityLevel { get; init; }
+    public Guid? BuildId { get; init; }
 }
 
 internal sealed class FlyingMouseDiagnosticCapture
@@ -53,7 +54,8 @@ internal sealed class FlyingMouseDiagnosticCapture
             return new(start, end, host, typeof(FlyingMouseDiagnosticCapture).Assembly.GetName().Version!.ToString(), samples.ToArray(), truncated)
             {
                 AppIntegrityLevel = appIntegrity,
-                DesktopShellIntegrityLevel = shellIntegrity
+                DesktopShellIntegrityLevel = shellIntegrity,
+                BuildId = typeof(FlyingMouseDiagnosticCapture).Module.ModuleVersionId
             };
         }
     }

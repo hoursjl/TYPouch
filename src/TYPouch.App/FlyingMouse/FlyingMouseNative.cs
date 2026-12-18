@@ -4,6 +4,8 @@ using TYPouch.FlyingMouse;
 
 namespace TYPouch.App.FlyingMouse;
 
+internal enum PointerConfinement { Held, Restored, Escaped, Unavailable }
+
 // Own only successfully injected states; physical user input is never cleared.
 internal interface IFlyingMouseNative
 {
@@ -13,6 +15,8 @@ internal interface IFlyingMouseNative
     void Release();
     double PointerHeight();
     void Enter(double height, GestureDirection direction);
+    bool SetPointerConfinement(bool confined) => true;
+    PointerConfinement VerifyPointerConfinement() => PointerConfinement.Held;
     bool DesktopAvailable();
     bool ForegroundBlocksInput() => false;
     int RefreshPhysicalState() => -1;
@@ -25,13 +29,14 @@ internal interface IFlyingMouseNative
 }
 internal sealed partial class FlyingMouseNative : IFlyingMouseNative
 {
-    private const ulong MarkerValue = 0x5459504F;
+    internal const ulong MarkerValue = 0x5459504F;
     private readonly FlyingMouseForegroundIntegrity _foregroundIntegrity = new();
     public bool ForegroundBlocksInput() => _foregroundIntegrity.IsHigher();
 
     private readonly object _gate = new();
     private readonly object _injectionGate = new();
     private readonly InputOwnership _ownership = new();
+    private RectNative? _pointerBounds;
     internal Action<Exception>? ReleaseFailure { get; set; }
     private bool _releaseFailureReported;
     public bool Neutral { get { lock (_gate) return !_ownership.PhysicalHeld; } }
@@ -154,6 +159,34 @@ internal sealed partial class FlyingMouseNative : IFlyingMouseNative
         int x = direction == GestureDirection.Left ? screen.Right - 8 : screen.Left + 8;
         Inject(InputKind.Move, 0, x, (int)Math.Clamp(y, screen.Top + 2, screen.Bottom - 3), false, false, true);
     }
+    public bool SetPointerConfinement(bool confined)
+    {
+        if (!confined)
+        {
+            if (_pointerBounds is not { } owned) return true;
+            if (!GetClipCursor(out var current)) return false;
+            // Cursor clipping is shared with other applications on this desktop.
+            if (current.Matches(owned) && !ClipCursor(IntPtr.Zero)) return false;
+            _pointerBounds = null;
+            return true;
+        }
+        if (!GetCursorPos(out var point)) return false;
+        var bounds = new RectNative { Left = point.X, Top = point.Y, Right = point.X + 1, Bottom = point.Y + 1 };
+        if (!ClipCursor(ref bounds)) return false;
+        _pointerBounds = bounds;
+        return true;
+    }
+    public PointerConfinement VerifyPointerConfinement()
+    {
+        if (_pointerBounds is not { } owned || !GetClipCursor(out var current) || !GetCursorPos(out var cursor))
+            return PointerConfinement.Unavailable;
+        if (cursor.X != owned.Left || cursor.Y != owned.Top) return PointerConfinement.Escaped;
+        if (current.Matches(owned)) return PointerConfinement.Held;
+        // Restore at the original anchor. A new anchor would hide evidence of an escape.
+        if (!ClipCursor(ref owned) || !GetClipCursor(out current) || !current.Matches(owned))
+            return PointerConfinement.Unavailable;
+        return PointerConfinement.Restored;
+    }
     internal bool DefaultDesktopAvailable() => _desktop.Equals("Default", StringComparison.OrdinalIgnoreCase) && DesktopAvailable();
     public bool DesktopAvailable()
     {
@@ -170,7 +203,13 @@ internal sealed partial class FlyingMouseNative : IFlyingMouseNative
     private static RectNative Bounds() => new() { Left = GetSystemMetrics(76), Top = GetSystemMetrics(77),
         Right = GetSystemMetrics(76) + GetSystemMetrics(78), Bottom = GetSystemMetrics(77) + GetSystemMetrics(79) };
     [StructLayout(LayoutKind.Sequential)] private struct PointNative { public int X, Y; }
-    [StructLayout(LayoutKind.Sequential)] private struct RectNative { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectNative
+    {
+        public int Left, Top, Right, Bottom;
+        public readonly bool Matches(RectNative other) =>
+            Left == other.Left && Top == other.Top && Right == other.Right && Bottom == other.Bottom;
+    }
     [StructLayout(LayoutKind.Sequential)] private struct MouseInput { public int X, Y; public uint MouseData, Flags, Time; public UIntPtr Extra; }
     [StructLayout(LayoutKind.Sequential)] private struct KeyboardInput { public ushort VirtualKey, ScanCode; public uint Flags, Time; public UIntPtr Extra; }
     [StructLayout(LayoutKind.Explicit)] private struct InputUnion { [FieldOffset(0)] public MouseInput Mouse; [FieldOffset(0)] public KeyboardInput Keyboard; }
@@ -186,4 +225,7 @@ internal sealed partial class FlyingMouseNative : IFlyingMouseNative
     [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint thread);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder info, int length, out int needed);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool ClipCursor(IntPtr rectangle);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool ClipCursor(ref RectNative rectangle);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetClipCursor(out RectNative rectangle);
 }

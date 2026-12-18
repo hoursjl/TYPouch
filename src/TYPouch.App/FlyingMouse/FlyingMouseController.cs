@@ -51,6 +51,7 @@ public sealed partial class FlyingMouseController : IDisposable
     private long _inputSequence;
     private bool _pairing, _switching, _disposed;
     private bool _automaticHold, _automaticQueued, _automaticRunning;
+    private long _nextLayoutResync;
     private bool _recovering;
     internal bool InputRecoveryPending => Volatile.Read(ref _recovering);
     private bool _appliedKeyboard;
@@ -172,6 +173,7 @@ public sealed partial class FlyingMouseController : IDisposable
     public Func<bool>? InputNeutral { get; set; }
     internal Func<bool>? InputEdgeNeutral { get; set; }
     internal Func<bool>? InputAvailable { get; set; }
+    internal Func<CancellationToken, Task<bool>>? RefreshMouseHookBeforeGrant { get; set; }
     public double CurrentHeight => _peers.TryGetValue(CurrentTarget, out var p) ? Volatile.Read(ref p.Height) : PointerHeight?.Invoke() ?? .5;
     public Func<FlyingMousePairPrompt, CancellationToken, Task<bool>>? ConfirmPairingAsync { get; set; }
 
@@ -233,6 +235,28 @@ public sealed partial class FlyingMouseController : IDisposable
             if (proposed is null || proposed.ActiveGroup != ActiveGroup || !proposed.Devices.Select(p => p.Fingerprint).SequenceEqual(ActiveOrder))
             {
                 await PublishLayoutAsync(ActiveOrder);
+            }
+            if (_store.State.Pending is null && _store.State.LayoutEffective && Layout is { } activeLayout &&
+                Environment.TickCount64 >= _nextLayoutResync)
+            {
+                var missing = _peers.Where(p => ActiveMember(p.Key) && p.Value.ReadyDigest != activeLayout.Digest)
+                    .Select(p => p.Value).ToArray();
+                if (missing.Length > 0)
+                {
+                    _nextLayoutResync = Environment.TickCount64 + 2000;
+                    foreach (var peer in missing)
+                    {
+                        try
+                        {
+                            await peer.Channel.SendAsync("layout-sync", activeLayout, _networkStop!.Token);
+                            Log(FlyingMouseEvent.LayoutResyncSent, peer.Channel.PeerFingerprint);
+                        }
+                        catch (Exception error) when (Expected(error))
+                        {
+                            Log(FlyingMouseEvent.NetworkFailed, peer.Channel.PeerFingerprint, error: error);
+                        }
+                    }
+                }
             }
             if (ReferenceEquals(transport, _transportStop) && !_automaticHold && !Sharing && Enabled && Trusted.Count > 0 && LayoutReady &&
                 _peers.Where(p => ActiveMember(p.Key)).All(p => !p.Value.Paused) && InputReady?.Invoke() == true && InputNeutral?.Invoke() == true && InputAvailable?.Invoke() != false && !InputBlocked)
@@ -312,7 +336,9 @@ public sealed partial class FlyingMouseController : IDisposable
         }
     }
     public void SavePreferences() { _store.SavePreferences(); Log(FlyingMouseEvent.Preferences); Notify(); }
-    public async Task StartAsync()
+    public Task StartAsync() => StartAsync(afterInstall: false);
+
+    internal async Task StartAsync(bool afterInstall)
     {
         if (Enabled || _disposed) return;
         try
@@ -342,6 +368,10 @@ public sealed partial class FlyingMouseController : IDisposable
             Preferences.Enabled = true; _store.SavePreferences();
             Status = "已启用 · 正在检查网络";
             Log(FlyingMouseEvent.Started); _heartbeat.Start(); Notify();
+            // Recover an existing administrator input binding before the peer needs its first grant.
+            _verifyAdministratorInputAfterInstall = afterInstall && !Preferences.Host;
+            if (_verifyAdministratorInputAfterInstall && LayoutReady && Layout?.Host is { } host)
+                _ = EnrollAdministratorInputForPairAsync(host);
             await CheckNetworkAsync(true);
         }
         catch (Exception e) { Log(FlyingMouseEvent.Stopped, error: e); Stop(); throw; }
@@ -568,9 +598,14 @@ public sealed partial class FlyingMouseController : IDisposable
                 // Return to the reader before switching: release/grant ACKs arrive on this channel.
                 _ = _ui.BeginInvoke(async () =>
                 {
-                    if (_peers.GetValueOrDefault(id) != peer || !Preferences.AutomaticEdgeSwitch || !Sharing || Switching ||
-                        CurrentTarget != id || edge.Target != id || edge.Epoch != _epoch || edge.Digest != Layout?.Digest ||
-                        edge.Direction is not (GestureDirection.Left or GestureDirection.Right) || !double.IsFinite(edge.Height)) return;
+                    if (_peers.GetValueOrDefault(id) != peer)
+                    { Log(FlyingMouseEvent.EdgeSwitchRejected, id, FlyingMouseReason.Stale); return; }
+                    if (!Preferences.AutomaticEdgeSwitch || !Sharing || Switching)
+                    { Log(FlyingMouseEvent.EdgeSwitchRejected, id, FlyingMouseReason.NotReady); return; }
+                    if (CurrentTarget != id || edge.Target != id || edge.Epoch != _epoch || edge.Digest != Layout?.Digest)
+                    { Log(FlyingMouseEvent.EdgeSwitchRejected, id, FlyingMouseReason.Stale); return; }
+                    if (edge.Direction is not (GestureDirection.Left or GestureDirection.Right) || !double.IsFinite(edge.Height))
+                    { Log(FlyingMouseEvent.EdgeSwitchRejected, id, FlyingMouseReason.Boundary); return; }
                     Log(FlyingMouseEvent.EdgeSwitchRequested, id);
                     await SwitchAsync(edge.Direction, Math.Clamp(edge.Height, 0, 1), true);
                 });
@@ -815,6 +850,12 @@ public sealed partial class FlyingMouseController : IDisposable
                 bool keyboard = Preferences.Keyboard;
                 var clipboard = !dragging && PrepareClipboardHandoff is { } prepare ? await prepare(target, session!.Token) : null;
                 EnsureCurrentSwitch();
+                if (RefreshMouseHookBeforeGrant is { } refresh)
+                {
+                    if (!await refresh(session!.Token)) throw new InvalidOperationException("切换前无法刷新鼠标捕获。");
+                    EnsureCurrentSwitch();
+                    Log(FlyingMouseEvent.InputMouseHookRefreshed, target);
+                }
                 await peer.Channel.SendAsync("grant", new ControlGrant(_epoch, Layout.Digest, target, keyboard, height, direction, Preferences.AutomaticEdgeSwitch, Preferences.EdgeSwitchThreshold, clipboard), _networkStop!.Token);
                 await peer.GrantAck.Task.WaitAsync(TimeSpan.FromSeconds(2), _networkStop.Token);
                 // Reconcile queued edits against what the receiver actually acknowledged.

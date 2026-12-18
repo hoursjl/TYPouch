@@ -17,6 +17,8 @@ internal sealed record PhysicalPacket(InputKind Kind, int Code, int X, int Y, bo
 // The hook thread only classifies and queues; all network work runs outside callbacks.
 public sealed class FlyingMouseInput : IDisposable
 {
+    private const uint RestartCaptureMessage = 0x8001;
+    private const long CaptureRestartTimeoutMs = 250;
     private readonly FlyingMouseController _controller;
     private readonly Dispatcher _ui;
     private readonly IFlyingMouseNative _native;
@@ -56,11 +58,21 @@ public sealed class FlyingMouseInput : IDisposable
     private FlyingMouseRoute? _pendingSwitchRoute;
     private volatile GestureRecognizer? _recognizer = null;
     private long _processed, _injected, _lastSummary;
+    private long _rawMouseMoves, _hookMouseMoves;
     private readonly HashSet<int> _physicalKeys = [];
     private readonly Dictionary<int, (bool Queued, long Generation)> _keyOwners = [];
     private readonly HashSet<int> _forwardedButtons = [], _localButtons = [];
+    private readonly Dictionary<int, bool> _injectedButtonOwners = [];
     private readonly object _keyGate = new();
-    internal bool Healthy => !_disposed && !_worker.IsCompleted && !_safety.IsCompleted && _started.Task.IsCompletedSuccessfully && _started.Task.Result && (!_installHooks || _thread.IsAlive);
+    private readonly FlyingMouseButtonCapture _buttonCapture = new();
+    private volatile Dispatcher? _hookDispatcher;
+    private IntPtr _rawWindowHandle, _hookModule;
+    private long _captureRestartDeadline;
+    private volatile bool _captureAvailable;
+    private bool _pointerConstrained;
+    private long _nextConfinementRestoreLog, _injectedMouseLogGeneration = -1;
+    private int _injectedMouseLogged;
+    internal bool Healthy => !_disposed && !_worker.IsCompleted && !_safety.IsCompleted && _started.Task.IsCompletedSuccessfully && _started.Task.Result && (!_installHooks || _captureAvailable && _thread.IsAlive);
     public FlyingMouseInput(FlyingMouseController controller, Dispatcher dispatcher)
         : this(controller, dispatcher, new FlyingMouseNative(), true) { }
     internal FlyingMouseInput(FlyingMouseController controller, Dispatcher dispatcher, IFlyingMouseNative native, bool installHooks)
@@ -84,6 +96,8 @@ public sealed class FlyingMouseInput : IDisposable
                 if (_controller.Receiving && !_controller.InputBlocked) _native.Inject(InputKind.Button, 1, 0, 0, false, false, false);
         };
         _controller.InputAvailable = _native.DesktopAvailable;
+        _controller.VerifyRemotePointer = VerifyRemotePointer;
+        if (installHooks) _controller.RefreshMouseHookBeforeGrant = RefreshMouseHookBeforeGrantAsync;
         if (installHooks)
         {
             SystemEvents.SessionSwitch += SessionChanged; SystemEvents.PowerModeChanged += PowerChanged; SystemEvents.DisplaySettingsChanged += DisplayChanged;
@@ -169,11 +183,22 @@ public sealed class FlyingMouseInput : IDisposable
                 gestures, _controller.Preferences.Keyboard, _controller.RouteGeneration,
                 _controller.Preferences.GestureButton is >= 1 and <= 5 ? _controller.Preferences.GestureButton : 3,
                 _controller.PointerWatchdog);
+            bool constrain = _route.Sharing && _route.Remote && (!_route.Switching || _pointerConstrained);
+            if (constrain != _pointerConstrained)
+            {
+                if (_native.SetPointerConfinement(constrain))
+                {
+                    _pointerConstrained = constrain;
+                    if (constrain) _nextConfinementRestoreLog = 0;
+                }
+                else if (constrain) FailPointerConfinement(PointerConfinement.Unavailable);
+            }
         }
     }
     private void HookThread()
     {
         _threadId = GetCurrentThreadId();
+        _hookDispatcher = Dispatcher.CurrentDispatcher;
         PeekMessage(out _, IntPtr.Zero, 0, 0, 0);
         using var process = Process.GetCurrentProcess(); using var module = process.MainModule;
         HwndSource? rawWindow = null;
@@ -182,6 +207,8 @@ public sealed class FlyingMouseInput : IDisposable
         {
             rawWindow = new HwndSource(new HwndSourceParameters("TYPouch.FlyingMouse.RawInput")
                 { ParentWindow = new IntPtr(-3), WindowStyle = 0, Width = 0, Height = 0 });
+            _rawWindowHandle = rawWindow.Handle;
+            _hookModule = module?.BaseAddress ?? IntPtr.Zero;
             rawWindow.AddHook(RawWindowProc);
             _rawMotion = RegisterRawInputDevices([new() { Page = 1, Usage = 2, Flags = 0x100, Window = rawWindow.Handle }], 1, (uint)Marshal.SizeOf<RawDevice>());
             if (!_rawMotion) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -190,22 +217,52 @@ public sealed class FlyingMouseInput : IDisposable
             if (_mouseHook == IntPtr.Zero || _keyHook == IntPtr.Zero) { _started.TrySetResult(false); FailLocal("输入钩子不可用"); return; }
             stateTimer = SetTimer(rawWindow.Handle, (UIntPtr)1, 250, IntPtr.Zero);
             if (stateTimer == UIntPtr.Zero) { _started.TrySetResult(false); FailLocal("输入钩子不可用"); return; }
+            _captureAvailable = true;
             _started.TrySetResult(true);
             while (GetMessage(out var message, IntPtr.Zero, 0, 0) > 0)
-            { TranslateMessage(ref message); DispatchMessage(ref message); }
+            {
+                if (message.Window == IntPtr.Zero && message.Id == RestartCaptureMessage)
+                    CompleteCaptureRestart();
+                else { TranslateMessage(ref message); DispatchMessage(ref message); }
+            }
         }
         catch (Exception e) when (FlyingMouseController.Expected(e))
         { _controller.Log(FlyingMouseEvent.InputFailed, error: e); _started.TrySetResult(false); }
         finally
         {
+            _captureAvailable = false;
+            _hookDispatcher = null;
             if (_rawMotion) RegisterRawInputDevices([new() { Page = 1, Usage = 2, Flags = 1 }], 1, (uint)Marshal.SizeOf<RawDevice>());
             if (stateTimer != UIntPtr.Zero && rawWindow is not null) KillTimer(rawWindow.Handle, stateTimer);
             _rawMotion = false; rawWindow?.Dispose();
             if (_mouseHook != IntPtr.Zero) UnhookWindowsHookEx(_mouseHook);
             if (_keyHook != IntPtr.Zero) UnhookWindowsHookEx(_keyHook);
+            _rawWindowHandle = _hookModule = IntPtr.Zero;
             _started.TrySetResult(false);
             if (!_disposed) FailLocal("输入钩子已停止 · 请关闭并重新启用飞鼠");
         }
+    }
+    private async Task<bool> RefreshMouseHookBeforeGrantAsync(CancellationToken token)
+    {
+        if (!Healthy || _hookDispatcher is not { } dispatcher) return false;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(CaptureRestartTimeoutMs));
+        return await dispatcher.InvokeAsync(RefreshMouseHook, DispatcherPriority.Send, deadline.Token)
+            .Task.WaitAsync(deadline.Token).ConfigureAwait(false);
+    }
+    private bool RefreshMouseHook()
+    {
+        if (_disposed || !_captureAvailable || GetCurrentThreadId() != _threadId) return false;
+        // Windows calls newly installed low-level hooks before the existing chain.
+        var replacement = SetWindowsHookEx(14, _mouseProc, _hookModule, 0);
+        if (replacement == IntPtr.Zero) return false;
+        if (!UnhookWindowsHookEx(_mouseHook) && Marshal.GetLastWin32Error() != 1404)
+        {
+            UnhookWindowsHookEx(replacement);
+            return false;
+        }
+        _mouseHook = replacement;
+        return true;
     }
     private IntPtr RawWindowProc(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
@@ -216,6 +273,7 @@ public sealed class FlyingMouseInput : IDisposable
         if (read == uint.MaxValue) { FailLocal("原始鼠标输入不可用"); return IntPtr.Zero; }
         if (input.Header.Type == 0 && read >= Marshal.SizeOf<RawInput>())
         {
+            ObserveRawMouse(input.Mouse.ButtonFlags, input.Mouse.X, input.Mouse.Y);
             if ((input.Mouse.Flags & 1) == 0) ProcessRawMotion(input.Mouse.X, input.Mouse.Y);
             else
             {
@@ -237,6 +295,61 @@ public sealed class FlyingMouseInput : IDisposable
         }
         return IntPtr.Zero;
     }
+    private void ObserveRawMouse(ushort buttonFlags, int x, int y)
+    {
+        var route = _route;
+        if (!route.Sharing || !route.Remote || route.Switching) return;
+        int transitions = buttonFlags & 0x03FF;
+        if (transitions != 0)
+        {
+            long now = Environment.TickCount64;
+            for (int bit = 0; bit < 10; bit++)
+                if ((transitions & (1 << bit)) != 0)
+                    _buttonCapture.Observe(route.Generation, bit / 2 + 1, (bit & 1) != 0, now, raw: true);
+        }
+
+        if (_controller.Diagnostics is not { Profile: FlyingMouseLogProfile.Test } diagnostics) return;
+        if (x != 0 || y != 0) Interlocked.Increment(ref _rawMouseMoves);
+        if (transitions != 0)
+            diagnostics.Write(FlyingMouseEvent.InputRawMouseButtons, new() { Generation = route.Generation, Flags = transitions });
+    }
+    private void CompleteCaptureRestart()
+    {
+        lock (_controller.InputGate)
+        {
+            if (_disposed || _captureRestartDeadline == 0) return;
+            if (Environment.TickCount64 >= _captureRestartDeadline || !RebuildCapture())
+            {
+                StopFailedCapture();
+                return;
+            }
+            _captureRestartDeadline = 0;
+            _controller.Log(FlyingMouseEvent.InputCaptureRestarted, reason: FlyingMouseReason.Recovery);
+            _captureAvailable = true;
+        }
+    }
+    private bool RebuildCapture()
+    {
+        // Low-level hook callbacks are delivered to the installing thread's message loop.
+        if (GetCurrentThreadId() != _threadId || _rawWindowHandle == IntPtr.Zero || _hookModule == IntPtr.Zero) return false;
+        if (_mouseHook != IntPtr.Zero) UnhookWindowsHookEx(_mouseHook);
+        if (_keyHook != IntPtr.Zero) UnhookWindowsHookEx(_keyHook);
+        _mouseHook = _keyHook = IntPtr.Zero;
+        _absoluteDevices.Clear();
+        if (!RegisterRawInputDevices([new() { Page = 1, Usage = 2, Flags = 0x100, Window = _rawWindowHandle }],
+            1, (uint)Marshal.SizeOf<RawDevice>())) return false;
+        _rawMotion = true;
+        _mouseHook = SetWindowsHookEx(14, _mouseProc, _hookModule, 0);
+        _keyHook = SetWindowsHookEx(13, _keyProc, _hookModule, 0);
+        return _mouseHook != IntPtr.Zero && _keyHook != IntPtr.Zero;
+    }
+    private void StopFailedCapture()
+    {
+        _captureRestartDeadline = 0;
+        _captureAvailable = false;
+        _controller.Log(FlyingMouseEvent.InputFailed, reason: FlyingMouseReason.HookUnavailable);
+        PostThreadMessage(_threadId, 0x12, IntPtr.Zero, IntPtr.Zero);
+    }
     private void ReconcilePhysicalState()
     {
         lock (_controller.InputGate)
@@ -256,25 +369,30 @@ public sealed class FlyingMouseInput : IDisposable
                 return;
             }
             if (!_controller.InputRecoveryPending || route.Sharing) return;
-            int reconciled = _native.RefreshPhysicalState();
-            if (reconciled < 0) return;
-            lock (_keyGate)
-            {
-                _physicalKeys.RemoveWhere(key => !_native.IsPhysicalDown(InputKind.Key, key));
-                foreach (var key in _keyOwners.Keys.Where(key => !_physicalKeys.Contains(key)).ToArray()) _keyOwners.Remove(key);
-                _suppressedSwitchKeys.RemoveWhere(key => !_physicalKeys.Contains(key));
-                _localPasteKeys.RemoveWhere(key => !_physicalKeys.Contains(key));
-                // A pre-sleep shortcut must never execute merely because its missing ups were repaired.
-                _pendingSwitch = GestureDirection.None; _pendingGroup = -1; _pendingSwitchRoute = null;
-                if (!_physicalKeys.Contains(0x1B)) _dragEscapeSuppressed = false;
-            }
-            _localButtons.RemoveWhere(button => !_native.IsPhysicalDown(InputKind.Button, button));
-            _forwardedButtons.RemoveWhere(button => !_native.IsPhysicalDown(InputKind.Button, button));
-            _physicalLeftHeld = _native.IsPhysicalDown(InputKind.Button, 1);
-            if (!_native.IsPhysicalDown(InputKind.Button, _capturedButton)) _captureLeft = false;
-            if (reconciled > 0) _controller.Diagnostics?.Write(FlyingMouseEvent.InputStateReconciled,
-                new() { Generation = _controller.RouteGeneration, Count = reconciled });
+            int recovered = ReconcileOwnedPhysicalState();
+            if (recovered > 0) _controller.Diagnostics?.Write(FlyingMouseEvent.InputStateReconciled,
+                new() { Generation = _controller.RouteGeneration, Count = recovered });
         }
+    }
+    private int ReconcileOwnedPhysicalState()
+    {
+        int reconciled = _native.RefreshPhysicalState();
+        if (reconciled < 0) return reconciled;
+        lock (_keyGate)
+        {
+            _physicalKeys.RemoveWhere(key => !_native.IsPhysicalDown(InputKind.Key, key));
+            foreach (var key in _keyOwners.Keys.Where(key => !_physicalKeys.Contains(key)).ToArray()) _keyOwners.Remove(key);
+            _suppressedSwitchKeys.RemoveWhere(key => !_physicalKeys.Contains(key));
+            _localPasteKeys.RemoveWhere(key => !_physicalKeys.Contains(key));
+            // A pre-sleep shortcut must never execute merely because its missing ups were repaired.
+            _pendingSwitch = GestureDirection.None; _pendingGroup = -1; _pendingSwitchRoute = null;
+            if (!_physicalKeys.Contains(0x1B)) _dragEscapeSuppressed = false;
+        }
+        _localButtons.RemoveWhere(button => !_native.IsPhysicalDown(InputKind.Button, button));
+        _forwardedButtons.RemoveWhere(button => !_native.IsPhysicalDown(InputKind.Button, button));
+        _physicalLeftHeld = _native.IsPhysicalDown(InputKind.Button, 1);
+        if (!_native.IsPhysicalDown(InputKind.Button, _capturedButton)) _captureLeft = false;
+        return reconciled;
     }
     private void ReconcileLocalCtrl()
     {
@@ -308,7 +426,7 @@ public sealed class FlyingMouseInput : IDisposable
         var route = _route;
         if (!route.Sharing || route.Receiving || route.Switching || (dx == 0 && dy == 0)) return;
         long now = Environment.TickCount64;
-        if (route.Remote && (_localButtons.Count == 0 || _controller.DragInProgress))
+        if (route.Remote)
         {
             route.PointerWatchdog?.RecordMovement(now);
             _logicalX += dx; _logicalY += dy;
@@ -333,10 +451,27 @@ public sealed class FlyingMouseInput : IDisposable
     {
         if (code < 0) return CallNextHookEx(IntPtr.Zero, code, message, data);
         var value = Marshal.PtrToStructure<MouseHookData>(data);
-        if ((value.Flags & 1) != 0) return CallNextHookEx(IntPtr.Zero, code, message, data);
         int msg = message.ToInt32(); var route = _route;
         int button = msg is 0x201 or 0x202 ? 1 : msg is 0x204 or 0x205 ? 2 : msg is 0x207 or 0x208 ? 3 : msg is 0x20B or 0x20C ? (value.MouseData >> 16) == 1 ? 4 : 5 : 0;
         bool up = msg is 0x202 or 0x205 or 0x208 or 0x20C;
+        if (route.Sharing && route.Remote && _controller.Diagnostics is { Profile: FlyingMouseLogProfile.Test } diagnostics)
+        {
+            if (msg == 0x200) Interlocked.Increment(ref _hookMouseMoves);
+            if (button != 0)
+                diagnostics.Write(FlyingMouseEvent.InputHookMouseButton, new()
+                {
+                    Generation = route.Generation, Flags = button | (up ? 0x100 : 0) |
+                        ((value.Flags & 1) != 0 ? 0x200 : 0) | (value.Extra.ToUInt64() == FlyingMouseNative.MarkerValue ? 0x400 : 0)
+                });
+        }
+        if ((value.Flags & 1) != 0)
+        {
+            if (value.Extra.ToUInt64() != FlyingMouseNative.MarkerValue && BlockInjectedMouse(route, msg, button, up))
+                return (IntPtr)1;
+            return CallNextHookEx(IntPtr.Zero, code, message, data);
+        }
+        if (button != 0 && route.Sharing && route.Remote && !route.Switching)
+            _buttonCapture.Observe(route.Generation, button, up, Environment.TickCount64, raw: false);
         bool localRelease = button > 0 && up && _localButtons.Remove(button);
         bool pairedRelease = button > 0 && up && _forwardedButtons.Remove(button);
         if (button > 0) _native.ObservePhysicalButton(button, up);
@@ -358,8 +493,9 @@ public sealed class FlyingMouseInput : IDisposable
             _captureLeft = false; return pairedRelease ? (IntPtr)1 : CallNextHookEx(IntPtr.Zero, code, message, data);
         }
         if (route.Switching) return (IntPtr)1;
-        // The selected target owns new input, including while the host UI is foreground.
-        bool local = !route.Remote || localRelease || (!_controller.DragInProgress && !pairedRelease && _forwardedButtons.Count == 0 && _localButtons.Count > 0);
+        // Prior local presses only affect their matching release. New input follows the route.
+        bool local = !route.Remote;
+        if (local && pairedRelease && !_captureLeft) return (IntPtr)1;
         if (!_captureLeft && _localButtons.Count == 0 && button == route.GestureButton && !up && route.Gestures)
         { _capturedButton = button; _captureLeft = true; }
         bool stroke = _captureLeft;
@@ -392,6 +528,30 @@ public sealed class FlyingMouseInput : IDisposable
         if (button == _capturedButton && up) _captureLeft = false;
         // Hover motion stays natural locally while the gesture-button decision is pending.
         return local && kind == InputKind.Move ? CallNextHookEx(IntPtr.Zero, code, message, data) : (IntPtr)1;
+    }
+    private bool BlockInjectedMouse(FlyingMouseRoute route, int message, int button, bool up)
+    {
+        bool block = route.Sharing && (route.Remote || route.Switching);
+        if (button != 0)
+        {
+            // Keep both transitions on the side that owned the injected press.
+            if (up && _injectedButtonOwners.Remove(button, out bool blockedDown)) block = blockedDown;
+            else if (!up) _injectedButtonOwners[button] = block;
+        }
+        if (!block) return false;
+        if (_injectedMouseLogGeneration != route.Generation)
+        {
+            _injectedMouseLogGeneration = route.Generation;
+            _injectedMouseLogged = 0;
+        }
+        int kind = message == 0x200 ? 1 : button != 0 ? 2 : 4;
+        if ((_injectedMouseLogged & kind) == 0)
+        {
+            _injectedMouseLogged |= kind;
+            _controller.Diagnostics?.Write(FlyingMouseEvent.InputInjectedMouseBlocked,
+                new() { Generation = route.Generation, Flags = kind });
+        }
+        return true;
     }
     private IntPtr KeyboardHook(int code, IntPtr message, IntPtr data)
     {
@@ -621,6 +781,50 @@ public sealed class FlyingMouseInput : IDisposable
     {
         var old = _route;
         _route = new(false, false, false, false, false, false, old.Generation + 1); _captureLeft = false;
+        if (_pointerConstrained && _native.SetPointerConfinement(false)) _pointerConstrained = false;
+    }
+    // The safety timer and the channel writer both validate the same remote route under InputGate.
+    private bool VerifyRemotePointer()
+    {
+        var route = _route;
+        if (_disposed || route is not { Sharing: true, Remote: true, Switching: false }) return false;
+        if (_buttonCapture.HasMissedButton(route.Generation, Environment.TickCount64))
+        {
+            // A raw button may already have reached Windows locally. Do not replay it on the peer.
+            RecoverCapture(route, "鼠标按钮捕获不完整 · 已恢复本机输入", FlyingMouseReason.MouseButtonUncaptured, restart: true);
+            return false;
+        }
+        var state = _pointerConstrained ? _native.VerifyPointerConfinement() : PointerConfinement.Unavailable;
+        if (state == PointerConfinement.Held) return true;
+        if (state == PointerConfinement.Restored)
+        {
+            long now = Environment.TickCount64;
+            if (now >= _nextConfinementRestoreLog)
+            {
+                _nextConfinementRestoreLog = now + 1000;
+                _controller.Log(FlyingMouseEvent.InputConfinementRestored, reason: FlyingMouseReason.Recovery);
+            }
+            return true;
+        }
+        FailPointerConfinement(state);
+        return false;
+    }
+    private void FailPointerConfinement(PointerConfinement state)
+    {
+        bool escaped = state == PointerConfinement.Escaped;
+        var reason = escaped ? FlyingMouseReason.PointerEscaped : FlyingMouseReason.PointerConfinementFailed;
+        _controller.Log(FlyingMouseEvent.InputCaptureDrift, reason: reason);
+        RecoverCapture(_route, "本机鼠标隔离失效 · 已恢复本机输入", reason, restart: escaped);
+    }
+    private void RecoverCapture(FlyingMouseRoute route, string message, FlyingMouseReason reason, bool restart)
+    {
+        restart &= _installHooks;
+        if (restart) _captureAvailable = false;
+        // Retire the route before the hook thread restarts; queued input belongs to the old target.
+        FailRoute(message, route, reason);
+        if (!restart) return;
+        _captureRestartDeadline = Environment.TickCount64 + CaptureRestartTimeoutMs;
+        if (!PostThreadMessage(_threadId, RestartCaptureMessage, IntPtr.Zero, IntPtr.Zero)) StopFailedCapture();
     }
     private async Task SafetyAsync()
     {
@@ -635,8 +839,11 @@ public sealed class FlyingMouseInput : IDisposable
                 lock (_controller.InputGate)
                 {
                     if (_disposed) return;
+                    if (_captureRestartDeadline != 0 && Environment.TickCount64 >= _captureRestartDeadline)
+                        StopFailedCapture();
                     if (ReferenceEquals(route, _route))
                     {
+                        if (desktop && route.Sharing && route.Remote && !route.Switching && !VerifyRemotePointer()) continue;
                         if (desktop && route.Receiving) SetRemoteInputPermission(_native.ForegroundBlocksInput() && !_controller.AdministratorInputReady);
                         if (!desktop) FailRoute("输入桌面已切换 · 等待自动恢复", route);
                         else if (_controller.InputTimedOut()) FailRoute("输入心跳超时 · 已恢复本机输入", route);
@@ -655,6 +862,10 @@ public sealed class FlyingMouseInput : IDisposable
                 _lastSummary = now;
                 var summary = _latency.Drain();
                 long processed = Interlocked.Exchange(ref _processed, 0), injected = Interlocked.Exchange(ref _injected, 0);
+                long rawMoves = Interlocked.Exchange(ref _rawMouseMoves, 0), hookMoves = Interlocked.Exchange(ref _hookMouseMoves, 0);
+                if (rawMoves != 0 || hookMoves != 0)
+                    _controller.Diagnostics?.Write(FlyingMouseEvent.InputMouseCaptureSummary,
+                        new() { Generation = _route.Generation, Count = rawMoves, Value = hookMoves });
                 if (processed > 0 || injected > 0) _controller.Diagnostics?.Write(FlyingMouseEvent.InputSummary,
                     new() { Generation = _route.Generation, Count = processed, Value = injected, QueueSamples = summary.Count,
                         QueueP50Microseconds = summary.P50Microseconds, QueueP95Microseconds = summary.P95Microseconds,
@@ -771,9 +982,9 @@ public sealed class FlyingMouseInput : IDisposable
     }
     private void FailLocal(string reason)
         => FailRoute(reason, _route);
-    private void FailRoute(string reason, FlyingMouseRoute old)
+    private void FailRoute(string reason, FlyingMouseRoute old, FlyingMouseReason? diagnosticReason = null)
     {
-        var category = reason switch
+        var category = diagnosticReason ?? (reason switch
         {
             "输入钩子不可用" => FlyingMouseReason.HookUnavailable,
             "输入钩子已停止 · 请关闭并重新启用飞鼠" => FlyingMouseReason.HookStopped,
@@ -787,13 +998,15 @@ public sealed class FlyingMouseInput : IDisposable
             "睡眠或电源状态变化 · 等待自动恢复" => FlyingMouseReason.PowerChanged,
             "显示器或 DPI 布局变化 · 等待自动恢复" => FlyingMouseReason.DisplayChanged,
             _ => FlyingMouseReason.RouteFailed
-        };
+        });
         lock (_controller.InputGate)
         {
             if (_disposed || !ReferenceEquals(old, _route)) return;
             if (old.Sharing || old.Receiving || category is FlyingMouseReason.HookUnavailable or FlyingMouseReason.HookStopped)
                 _controller.Log(FlyingMouseEvent.InputFailed, reason: category);
-            if (category == FlyingMouseReason.PointerUnconfirmed) _mustLeaveEdgeAfterRecovery = true;
+            if (category is FlyingMouseReason.PointerUnconfirmed or FlyingMouseReason.PointerEscaped or
+                FlyingMouseReason.PointerConfinementFailed or FlyingMouseReason.MouseButtonUncaptured)
+                _mustLeaveEdgeAfterRecovery = true;
             long generation = _controller.RouteGeneration;
             _controller.BlockInput();
             _captureLeft = false;
@@ -822,9 +1035,12 @@ public sealed class FlyingMouseInput : IDisposable
         _controller.ReleaseInput -= Release; _controller.EnterTarget -= Enter; _controller.PointerHeight = null; _controller.InputNeutral = null; _controller.InputAvailable = null;
         _controller.InputEdgeNeutral = null;
         _controller.InputDragNeutral = null;
+        _controller.VerifyRemotePointer = null;
+        _controller.RefreshMouseHookBeforeGrant = null;
         _controller.InputLeftHeld = null;
         _controller.RestoreDragButton = null;
         _controller.InputRevoked -= InvalidateRoute;
+        _native.SetPointerConfinement(false);
         if (_installHooks) { SystemEvents.SessionSwitch -= SessionChanged; SystemEvents.PowerModeChanged -= PowerChanged; SystemEvents.DisplaySettingsChanged -= DisplayChanged; }
         _stop.Cancel(); _queue.Writer.TryComplete(); if (_threadId != 0) PostThreadMessage(_threadId, 0x12, IntPtr.Zero, IntPtr.Zero);
         if (_thread.IsAlive) _thread.Join(500); _native.Release();
@@ -833,14 +1049,19 @@ public sealed class FlyingMouseInput : IDisposable
     [StructLayout(LayoutKind.Sequential)] private struct RawDevice { public ushort Page, Usage; public uint Flags; public IntPtr Window; }
     [StructLayout(LayoutKind.Sequential)] private struct RawHeader { public uint Type, Size; public IntPtr Device, WParam; }
     [StructLayout(LayoutKind.Explicit, Size = 24)] private struct RawMouse
-    { [FieldOffset(0)] public ushort Flags; [FieldOffset(12)] public int X; [FieldOffset(16)] public int Y; }
+    {
+        [FieldOffset(0)] public ushort Flags;
+        [FieldOffset(4)] public ushort ButtonFlags;
+        [FieldOffset(12)] public int X;
+        [FieldOffset(16)] public int Y;
+    }
     [StructLayout(LayoutKind.Sequential)] private struct RawInput { public RawHeader Header; public RawMouse Mouse; }
     [StructLayout(LayoutKind.Sequential)] private struct MouseHookData { public PointNative Point; public uint MouseData, Flags, Time; public UIntPtr Extra; }
     [StructLayout(LayoutKind.Sequential)] private struct KeyData { public uint VirtualKey, ScanCode, Flags, Time; public UIntPtr Extra; }
     [StructLayout(LayoutKind.Sequential)] private struct Message { public IntPtr Window; public uint Id; public UIntPtr WParam; public IntPtr LParam; public uint Time; public PointNative Point; public uint Private; }
     private delegate IntPtr NativeHook(int code, IntPtr message, IntPtr data);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetWindowsHookEx(int type, NativeHook hook, IntPtr module, uint thread);
-    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
     [DllImport("user32.dll")] private static extern int GetMessage(out Message message, IntPtr window, uint min, uint max);
     [DllImport("user32.dll", SetLastError = true)] private static extern UIntPtr SetTimer(IntPtr window, UIntPtr id, uint interval, IntPtr callback);
